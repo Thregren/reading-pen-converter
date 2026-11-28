@@ -47,6 +47,7 @@ public struct ArtifactReport: Codable, Sendable {
     public let format: String
     public let status: String
     public let details: [String: String]
+    public let gameEntries: BNLGameEntries?
     public let limitations: [String]
     public func json() throws -> Data {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -58,6 +59,7 @@ public enum Inspector {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard !data.isEmpty else { throw PenError.invalid("文件为空。") }
         var details: [String: String] = [:]
+        var gameEntries: BNLGameEntries?
         var format = "未知格式", status = "尚无可用解析器"
         var limitations = ["文件后缀不能证明设备兼容；尚未进行实机点读验证。"]
         if data.count > 0x610, String(data: data.prefix(20), encoding: .utf16LittleEndian)?.hasPrefix("OID-READER") == true {
@@ -75,7 +77,8 @@ public enum Inspector {
             }
             if let clips = try? FirmwareAudio.clips(in: data) { details["内置 MP3"] = "\(clips.count) 段，可导出" }
             limitations.append("仅静态读取固件；未反编译或执行，也不会刷写点读笔。")
-        } else if url.pathExtension.lowercased() == "bnl", data.count >= 0x200 {
+        } else if data.count >= 0x200, (url.pathExtension.lowercased() == "bnl" || data[0x1c0..<0x1c9].elementsEqual("Chomptech".utf8.map { $0 ^ 0x80 })) {
+            gameEntries = BNLGameEntries.inspect(data)
             format = "BNL 候选"; status = "头部指纹已读取"
             let first = try data.u32(0), second = try data.u32(4)
             details["首两字 XOR"] = String(format: "0x%08X", first ^ second)
@@ -92,7 +95,14 @@ public enum Inspector {
                 details["明文索引范围"] = String(format: "0x%X…0x%X", end - book.routes.count * 4, end)
                 details["媒体数量"] = String(book.media.count)
             }
+            if let gameEntries, gameEntries.status == "static_candidates" {
+                format = "🐛 BNL（模式 2）"
+                limitations.append("游戏入口是按 v103 固件与书内目录推导的候选；原书印刷位置及目标笔响应仍需实物核对。")
+            }
             limitations.append("未知变体只展示指纹，不会猜测字段或输出伪造的目标包。")
+        } else if url.pathExtension.lowercased() == "bnl" {
+            format = "BNL 候选"; status = "头部不完整"
+            gameEntries = BNLGameEntries.inspect(data)
         } else if url.pathExtension.lowercased() == "bnf" {
             let metadata = try BNFMetadata.read(data)
             format = "BNF（SS_Book_Code）"
@@ -140,7 +150,7 @@ public enum Inspector {
             }
         }
         details["头部 32 字节"] = data.prefix(32).map { String(format: "%02X", $0) }.joined(separator: " ")
-        return ArtifactReport(filename: url.lastPathComponent, bytes: data.count, sha256: data.sha256, format: format, status: status, details: details, limitations: limitations)
+        return ArtifactReport(filename: url.lastPathComponent, bytes: data.count, sha256: data.sha256, format: format, status: status, details: details, gameEntries: gameEntries, limitations: limitations)
     }
     public static func saveReport(_ report: ArtifactReport, to url: URL) throws {
         guard !FileManager.default.fileExists(atPath: url.path) else { throw PenError.invalid("目标已存在，请选择新名称。") }

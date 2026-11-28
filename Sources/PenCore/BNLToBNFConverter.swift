@@ -23,6 +23,8 @@ public struct BNLToBNFReport: Sendable, Codable {
     }
     /// Absent in reports written before same-book repair was supported.
     public let audioRepairs: [AudioRepair]?
+    /// Input-side game dispatch evidence. Audio-only BNF output does not execute these games.
+    public let sourceGameEntries: BNLGameEntries?
     public let sourceSHA256: String
     public let outputSHA256: String
     public let templateSHA256: String
@@ -86,7 +88,10 @@ public enum BNLToBNFConverter {
             BNLWritePoint(code: route.code, mediaIDs: route.mediaIDs.map { ids[$0]! })
         }
         let result = try BNFWriter.write(template: template, points: points, audio: audio)
-        return .init(data: result, report: .init(audioRepairs: repairs, sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
+        let games = BNLGameEntries.inspect(source.data)
+        return .init(data: result, report: .init(audioRepairs: repairs,
+            sourceGameEntries: games.status == "no_game_directory" ? nil : games,
+            sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
             templateSHA256: template.sha256, mediaCount: tracks.count,
             mappedRouteCount: source.routes.filter { $0.index != nil }.count,
             emptySlotCount: source.routes.filter { $0.index == nil }.count,

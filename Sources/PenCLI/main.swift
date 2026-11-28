@@ -7,7 +7,11 @@ import CRT
 func run() throws {
     var args = Array(CommandLine.arguments.dropFirst())
     guard args.count >= 2 else {
-        print("用法：penconvert inspect <文件>\n      penconvert scan <目录>\n      penconvert audit-bnf <目录>\n      penconvert extract-firmware <固件> <新目录>\n      penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only\n      penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only\n      penconvert extract-bnf <BNF文件> <新目录>\n      penconvert extract-bnl <BNL文件> <新目录>\n      penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>\n      penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>\ninspect、scan、rebuild-bnl、convert-bnl-to-nod 输出 JSON；extract 输出结果摘要。不修改输入文件。")
+        print("用法：penconvert inspect <文件>\n      penconvert scan <目录>\n      penconvert audit-bnf <目录>\n      penconvert extract-firmware <固件> <新目录>\n      penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only\n      penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only\n      penconvert extract-bnf <BNF文件> <新目录>\n      penconvert extract-bnl <BNL文件> <新目录>\n      penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>\n      penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>")
+        #if os(macOS)
+        print("      penconvert convert-bnl-to-a8s <游戏BNL> <输出文件夹>")
+        #endif
+        print("inspect、scan、rebuild-bnl、convert-bnl-to-nod 输出 JSON；extract 输出结果摘要。不修改输入文件。")
         exit(1)
     }
     // Retain the explicit firmware argument accepted by previous CLI versions.
@@ -48,6 +52,20 @@ func run() throws {
         try ConversionFiles.save(result.data, report: result.report, to: destination, bnlContext: context)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         print(String(decoding: try encoder.encode(result.report), as: UTF8.self))
+    } else if args[0] == "convert-bnl-to-a8s", args.count == 3 || args.count == 4 {
+        #if os(macOS)
+        let cli = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let tools = args.count == 4 ? URL(fileURLWithPath: args[3]) : cli.deletingLastPathComponent()
+            .appendingPathComponent("点读包转换.app/Contents/Resources/a8s-games")
+        let (destination, _) = try A8SGameConversion.convert(url,
+            in: URL(fileURLWithPath: args[2], isDirectory: true), tools: tools, cli: cli)
+        print(destination.path)
+        #else
+        throw PenError.invalid("当前游戏制包入口适用于 macOS 版。")
+        #endif
+    } else if args[0] == "extract-a8s-source", args.count == 3 {
+        let result = try BNLGameEntries.extractAudio(source: url, to: URL(fileURLWithPath: args[2]))
+        print("已导出 \(result.media.count) 段源媒体。")
     } else if args[0] == "extract-bnf", args.count == 3 {
         let book = try BNFBook(data: Data(contentsOf: url, options: .mappedIfSafe))
         let result = try book.extract(sourceFilename: url.lastPathComponent, to: URL(fileURLWithPath: args[2]))

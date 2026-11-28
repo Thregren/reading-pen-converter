@@ -80,7 +80,8 @@ final class Workspace: ObservableObject {
             busy = false
             if result.count == 1, let report = result.first?.report {
                 NSApp.activate(ignoringOtherApps: true)
-                if report.format.hasPrefix("🐛 BNL") { convertBNLToBNF() }
+                if report.gameEntries?.slots.isEmpty == false { convertGame() }
+                else if report.format.hasPrefix("🐛 BNL") { convertBNLToBNF() }
                 else if report.format.hasPrefix("BNF"), report.details["完整目录"] == "已验证" { convertBNFToBNL() }
             }
         }
@@ -111,20 +112,60 @@ final class Workspace: ObservableObject {
             for (index, source) in sources.enumerated() {
                 progressText = "正在转换 \(index + 1)/\(sources.count) · \(source.lastPathComponent)"
                 do {
-                    let ext = try AudioPackageConversion.targetExtension(for: source)
-                    guard let template = Bundle.main.url(forResource: "target", withExtension: ext) else {
-                        throw PenError.invalid("应用缺少目标格式模板。")
-                    }
-                    let summary = try await Task.detached(priority: .userInitiated) {
+                    repaired += try await Task.detached(priority: .userInitiated) {
+                        if source.pathExtension.lowercased() == "bnl",
+                           try Inspector.inspect(source).gameEntries?.slots.isEmpty == false {
+                            _ = try Self.makeGame(source, in: folder)
+                            return 0
+                        }
+                        let ext = try AudioPackageConversion.targetExtension(for: source)
+                        guard let template = Bundle.main.url(forResource: "target", withExtension: ext) else {
+                            throw PenError.invalid("应用缺少目标格式模板。")
+                        }
                         let destination = try AudioPackageConversion.batchDestination(for: source, in: folder)
-                        return try AudioPackageConversion.convert(source, template: template, to: destination)
+                        return try AudioPackageConversion.convert(source, template: template, to: destination).repaired
                     }.value
-                    repaired += summary.repaired
                 } catch {
                     failures.append("\(source.lastPathComponent) · \(error.localizedDescription)")
                 }
             }
             batchResult = BatchResult(folder: folder, converted: sources.count - failures.count, repaired: repaired, failures: failures)
+            busy = false
+        }
+    }
+    private nonisolated static func makeGame(_ source: URL, in folder: URL) throws -> (URL, A8SGameConversion.Report) {
+        guard let resources = Bundle.main.resourceURL else {
+            throw PenError.invalid("应用缺少 A8S 游戏转换组件。")
+        }
+        let tools = resources.appendingPathComponent("a8s-games", isDirectory: true)
+        return try A8SGameConversion.convert(source, in: folder, tools: tools,
+                                             cli: tools.appendingPathComponent("penconvert"))
+    }
+
+    func convertGame() {
+        guard let source = current?.url, let games = current?.report?.gameEntries else { return }
+        guard games.status == "static_candidates" else {
+            message = "这个游戏包的入口还需要复核。\n" + games.issues.joined(separator: "\n")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "生成游戏包"
+        panel.message = "选择 A8S 游戏包的保存文件夹"
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        progressText = "正在转换题库、音频和游戏入口…"
+        outcome = nil
+        busy = true
+        Task {
+            do {
+                let (destination, report) = try await Task.detached(priority: .userInitiated) {
+                    try Self.makeGame(source, in: folder)
+                }.value
+                completed(source: source, destination: destination, title: "A8S 游戏包已生成",
+                          summary: "保留 \(report.stagedEntries.count) 个游戏入口。装笔试用前请查看同目录的转换报告。")
+            } catch { message = error.localizedDescription }
             busy = false
         }
     }
@@ -413,6 +454,9 @@ struct ContentView: View {
                     Spacer()
                     if let report = model.current?.report {
                         Menu("更多操作") {
+                            if report.gameEntries?.slots.isEmpty == false, report.format.hasPrefix("🐛 BNL") {
+                                Button("仅转换点读音频…", action: model.convertBNLToBNF)
+                            }
                             if report.format.hasPrefix("🐛 BNL") {
                                 Button("导出书籍音频…", action: model.extractBNL)
                                 Button("从音频目录重建…", action: model.rebuildBNL)
@@ -453,7 +497,11 @@ struct ContentView: View {
         let isBNF = item.report?.format.hasPrefix("BNF") == true && item.report?.details["完整目录"] == "已验证"
         Text(item.url.deletingPathExtension().lastPathComponent)
             .font(.title2.bold()).lineLimit(2).truncationMode(.middle)
-        if isBNL || isBNF {
+        if item.report?.gameEntries?.slots.isEmpty == false {
+            Text("🐛 BNL → 小时候的🐸 A8S 游戏包").font(.headline)
+            Button("生成 A8S 游戏包…", action: model.convertGame)
+                .buttonStyle(.borderedProminent).controlSize(.large)
+        } else if isBNL || isBNF {
             Text(isBNL ? "🐛 BNL → 小时候的🐸 BNF" : "小时候的🐸 BNF → 🐛 BNL").font(.headline)
             Button(isBNL ? "转换为 小时候的🐸 BNF 音频包…" : "转换为 🐛 BNL 音频包…") {
                 if isBNL { model.convertBNLToBNF() } else { model.convertBNFToBNL() }

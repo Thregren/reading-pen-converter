@@ -114,7 +114,7 @@ public struct BNLBook: Sendable {
         return encoded
     }
 
-    public init(data: Data, context: BNLContext) throws {
+    static func validatedPointerKeys(in data: Data, context: BNLContext) throws -> (UInt8, UInt8) {
         guard data.count >= 0x204,
               Array(data[0x1c0..<0x1c9]).map({ $0 ^ 0x80 }) == Array("Chomptech".utf8) else {
             throw PenError.invalid("不是已验证的🐛 BNL 变体。")
@@ -128,6 +128,15 @@ public struct BNLBook: Sendable {
         }
         let tag = bytes(try data.u32(0x1b8))
         guard tag == 0x47584202 else { throw PenError.invalid("BNL 的 GX B 模式 2 标记未通过验证。") }
+        return (first, second)
+    }
+
+    public init(data: Data, context: BNLContext) throws {
+        try self.init(data: data, context: context, validatedGameRoutes: nil)
+    }
+
+    init(data: Data, context: BNLContext, validatedGameRoutes: [BNLRoute]?) throws {
+        let (first, second) = try Self.validatedPointerKeys(in: data, context: context)
         func pointer(_ offset: Int) throws -> Int {
             let raw = try data.u32(offset)
             if raw == 0 || raw == UInt32.max { return Int(raw) }
@@ -147,6 +156,25 @@ public struct BNLBook: Sendable {
             }
             tracks.append(BNLMedia(id: id, offset: offset, allocatedLength: length, codec: UInt8(truncatingIfNeeded: metadata >> 24)))
         }
+        let routes: [BNLRoute]
+        if let validatedGameRoutes {
+            routes = validatedGameRoutes
+        } else {
+            routes = try Self.audioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
+        }
+        let seed = Int(try data.u32(0x160) & 255)
+        self.audioKeys = (0..<16).map { Self.key(context.table1[(seed + $0) & 255]) }
+        self.context = context
+        self.pointerKeys = (first, second)
+        self.mediaTable = table
+        self.sourceSHA256 = data.sha256
+        self.data = data
+        self.routes = routes
+        self.media = tracks
+    }
+
+    private static func audioRoutes(data: Data, mediaTable table: Int, tracks: [BNLMedia],
+                                    pointer: (Int) throws -> Int) throws -> [BNLRoute] {
         let routeTable = try pointer(0)
         let begin = UInt32(try pointer(0x194)), end = UInt32(try pointer(0x198))
         guard begin <= end, UInt64(end) - UInt64(begin) < 1_000_000 else {
@@ -178,15 +206,7 @@ public struct BNLBook: Sendable {
         guard routeTable + (Int(expected) + 1) * 4 == mappingStart else {
             throw PenError.invalid("BNL 指针数量与注册映射不一致。")
         }
-        let seed = Int(try data.u32(0x160) & 255)
-        self.audioKeys = (0..<16).map { Self.key(context.table1[(seed + $0) & 255]) }
-        self.context = context
-        self.pointerKeys = (first, second)
-        self.mediaTable = table
-        self.sourceSHA256 = data.sha256
-        self.data = data
-        self.routes = routes
-        self.media = tracks
+        return routes
     }
 
     public func allocatedAudio(_ track: BNLMedia) throws -> Data {

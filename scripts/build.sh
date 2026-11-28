@@ -29,8 +29,17 @@ for executable in "$app_dir/Contents/MacOS/PenMac" "$package_stage/penconvert"; 
     fi
 done
 
-cp "samples/tadpole/宝宝巴士录音贴纸_214_378.bnf" "$app_dir/Contents/Resources/target.bnf"
-cp "[需解压使用]牛津阅读树拓展阅读 点读版升级套装 Level 1+ 36册/ORT_L1_The_Journey_P.bnl" "$app_dir/Contents/Resources/target.bnl"
+game_tools="$app_dir/Contents/Resources/a8s-games"
+mkdir "$game_tools"
+cp scripts/a8s/prepare_a8s_game.py "$game_tools/"
+cp "$package_stage/penconvert" "$game_tools/penconvert"
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o "$game_tools/a8s-writer.exe" scripts/a8s/a8s_writer.go
+codesign --force --sign - "$game_tools/penconvert"
+
+template_bnf="${PENCONVERT_TEMPLATE_BNF:-samples/tadpole/宝宝巴士录音贴纸_214_378.bnf}"
+template_bnl="${PENCONVERT_TEMPLATE_BNL:-[需解压使用]牛津阅读树拓展阅读 点读版升级套装 Level 1+ 36册/ORT_L1_The_Journey_P.bnl}"
+cp "$template_bnf" "$app_dir/Contents/Resources/target.bnf"
+cp "$template_bnl" "$app_dir/Contents/Resources/target.bnl"
 if [[ -f Sources/CMP3Decoder/LICENSE ]]; then
     cp Sources/CMP3Decoder/LICENSE "$app_dir/Contents/Resources/minimp3-LICENSE.txt"
     cp Sources/CMP3Decoder/UPSTREAM.md "$app_dir/Contents/Resources/minimp3-UPSTREAM.md"
@@ -55,8 +64,8 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>点读包转换</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict>
