@@ -11,17 +11,17 @@ final class BNLGameConversionTests: XCTestCase {
                               feedback: [8, 9, 10], repeatMedia: [11], success: [12])
         let header: [UInt32] = [30, 3, 0, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]
         let data = try fixture([(header, [normal, specific, counting])])
-        let (book, variants) = try BNLGameEntries.readForConversion(data)
+        let (_, variants) = try BNLGameEntries.readForConversion(data)
         let variant = try XCTUnwrap(variants.first)
         let (games, entries) = (variant.games, variant.entries)
-        XCTAssertEqual(book.routes.map(\.code), [1100, 1102])
-        XCTAssertEqual(book.routes.map(\.mediaIDs), [[0, 1], [13]])
+        XCTAssertEqual(variant.routes.map(\.code), [1100, 1102])
+        XCTAssertEqual(variant.routes.map(\.mediaIDs), [[0, 1], [13]])
         XCTAssertEqual(entries, ["1101": 0, "52100": 0])
         let game = try XCTUnwrap(games.first)
         XCTAssertEqual(game.groups.map(\.perRound), [1, 1, 1])
         XCTAssertEqual(game.groups.map(\.playOpening), [true, false, false])
         let package = try NOBV3.build(cover: 1100,
-                                      routes: book.routes.map { .init(code: $0.code, mediaIDs: $0.mediaIDs) },
+                                      routes: variant.routes.map { .init(code: $0.code, mediaIDs: $0.mediaIDs) },
                                       games: games, answersWithoutAudio: Set(4100...4104), date: "20261129") { _ in
             MP3TestFixture.tone
         }
@@ -54,11 +54,11 @@ final class BNLGameConversionTests: XCTestCase {
         let search: [UInt32] = [30, 1, 1, 2, 2, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 15, 0]
         let manual = record(selector: 4201, correct: [4202], nearby: [4203], hint: [14], success: [4])
         let automatic = record(correct: [4204], success: [4])
-        let (book, variants) = try BNLGameEntries.readForConversion(fixture([
+        let (_, variants) = try BNLGameEntries.readForConversion(fixture([
             (assessment, [manual]), (search, [automatic])
         ]))
-        XCTAssertEqual(book.routes.map(\.mediaIDs), [[0, 1], [13]])
         let variant = try XCTUnwrap(variants.first)
+        XCTAssertEqual(variant.routes.map(\.mediaIDs), [[0, 1], [13]])
         let (games, entries) = (variant.games, variant.entries)
         XCTAssertEqual(entries, ["1101": 0, "52100": 0, "52101": 1])
         let assessmentGame = try XCTUnwrap(games.first)

@@ -14,7 +14,7 @@ final class A8SGameConversionTests: XCTestCase {
         let audio = (0..<10).map { id in
             MP3TestFixture.tone + Data("TAG".utf8) + Data(repeating: UInt8(id), count: 125)
         }
-        let directory = dictation ? 0x220 : 0x224
+        let directory = dictation ? 0x21e : 0x224
         let start = directory+4
         let question = start + (dictation ? 24 : 76)
         let header: [UInt32] = dictation ? [33, 1, 1, 1, 0] : [30, 1, 1, 1, 0, 1] + Array(repeating: 0, count: 12)
@@ -54,7 +54,7 @@ final class A8SGameConversionTests: XCTestCase {
         if dictation {
             put(0x214, 0x00040001)
             put(0x218, 0x0005f822)
-            put(0x21c, 6)
+            data[0x21c] = 6
         } else {
             put(0x214, 0x00040001)
             put(0x218, 0x00050001)
