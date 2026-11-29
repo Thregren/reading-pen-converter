@@ -146,12 +146,20 @@ try {
     # Validate the shipped CLI without relying on the developer toolchain PATH.
     $env:Path = [Environment]::SystemDirectory + ';' + $env:SystemRoot
     $PSNativeCommandUseErrorActionPreference = $false
-    $usage = & (Join-Path $bundle 'penconvert.exe')
+    $converter = Join-Path $bundle 'penconvert.exe'
+    $usage = & $converter
     $usageStatus = $LASTEXITCODE
-    $env:Path = $originalPath
     if ($usageStatus -ne 1 -or ($usage -join "`n") -notmatch 'penconvert inspect') {
         throw "The packaged converter could not start (exit $usageStatus)."
     }
+    $emptyBooks = Join-Path $stage '点读包'
+    [void] (New-Item -ItemType Directory -Path $emptyBooks)
+    $folderJSON = Invoke-Native $converter @('convert-folder', $templates, $emptyBooks) | Out-String
+    $folderResult = $folderJSON | ConvertFrom-Json
+    if ($folderResult.converted -ne 0 -or $folderResult.alreadyConverted -ne 0 -or $folderResult.skipped.Count -ne 0) {
+        throw 'The packaged converter failed to process an empty folder.'
+    }
+    $env:Path = $originalPath
     # PowerShell's CI wrapper propagates the last native exit code after this script returns.
     $global:LASTEXITCODE = 0
 

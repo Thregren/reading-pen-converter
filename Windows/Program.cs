@@ -203,8 +203,13 @@ internal sealed class MainWindow : Form
             await ConvertAsync(open.FileNames);
     }
 
-    private static string TargetFormat(string source) =>
-        Path.GetExtension(source).Equals(".bnf", StringComparison.OrdinalIgnoreCase) ? "bnl" : "bnf";
+    private static async Task<string> TargetFormatAsync(string source)
+    {
+        if (Path.GetExtension(source).Equals(".bnf", StringComparison.OrdinalIgnoreCase))
+            return "bnl";
+        string format = (await RunConverterAsync(["convert-kind", source])).Trim();
+        return format is "bnf" or "nob" ? format : throw new IOException("无法识别目标格式。");
+    }
 
     private async Task ConvertAsync(string[] paths)
     {
@@ -222,42 +227,45 @@ internal sealed class MainWindow : Form
             return;
         bool batch = sources.Length > 1;
         string? singleOutput = null;
-        string folder;
-        if (batch)
-        {
-            using var chooser = new FolderBrowserDialog
-            {
-                Description = $"为这 {sources.Length} 个点读包选择输出文件夹",
-                UseDescriptionForTitle = true,
-            };
-            if (chooser.ShowDialog(this) != DialogResult.OK)
-                return;
-            folder = chooser.SelectedPath;
-        }
-        else
-        {
-            singleOutput = ChooseDestination(sources[0], TargetFormat(sources[0]));
-            if (singleOutput is null)
-                return;
-            folder = Path.GetDirectoryName(singleOutput)!;
-        }
-
         busy = true;
         pickButton.Enabled = false;
-        showOutputButton.Visible = false;
-        skippedButton.Visible = false;
-        outputFolder = null;
         var failures = new List<string>();
         try
         {
+            string? singleFormat = batch ? null : await TargetFormatAsync(sources[0]);
+            string folder;
+            if (batch || singleFormat == "nob")
+            {
+                using var chooser = new FolderBrowserDialog
+                {
+                    Description = batch ? $"为这 {sources.Length} 个点读包选择输出文件夹" : "选择 A8S 点读包的保存文件夹",
+                    UseDescriptionForTitle = true,
+                };
+                if (chooser.ShowDialog(this) != DialogResult.OK)
+                    return;
+                folder = chooser.SelectedPath;
+            }
+            else
+            {
+                singleOutput = ChooseDestination(sources[0], singleFormat!);
+                if (singleOutput is null)
+                    return;
+                folder = Path.GetDirectoryName(singleOutput)!;
+            }
+            showOutputButton.Visible = false;
+            skippedButton.Visible = false;
+            outputFolder = null;
             for (int index = 0; index < sources.Length; index++)
             {
                 string source = sources[index];
                 status.Text = $"正在转换 {index + 1}/{sources.Length} · {Path.GetFileName(source)}";
                 try
                 {
-                    string destination = singleOutput ?? BatchDestination(folder, source);
-                    await ConvertFileAsync(source, destination);
+                    string format = singleFormat ?? await TargetFormatAsync(source);
+                    if (format == "nob")
+                        await RunConverterAsync(["convert-bnl-to-a8s", source, folder]);
+                    else
+                        await ConvertFileAsync(source, singleOutput ?? BatchDestination(folder, source, format), format);
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
                 {
@@ -272,9 +280,15 @@ internal sealed class MainWindow : Form
                 showOutputButton.Visible = true;
             }
             status.Text = batch ? $"已转换 {converted} 个 · 失败 {failures.Count} 个"
-                : converted == 1 ? $"已保存 {Path.GetFileName(singleOutput)}" : "转换失败";
+                : converted == 0 ? "转换失败"
+                : singleFormat == "nob" ? "A8S 点读包已生成" : $"已保存 {Path.GetFileName(singleOutput)}";
             if (failures.Count > 0)
                 ShowError(string.Join(Environment.NewLine, failures));
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            status.Text = "转换失败";
+            ShowError(error.Message);
         }
         finally
         {
@@ -327,10 +341,9 @@ internal sealed class MainWindow : Form
         }
     }
 
-    private static string BatchDestination(string folder, string source)
+    private static string BatchDestination(string folder, string source, string ext)
     {
         string stem = Path.GetFileNameWithoutExtension(source) + "-音频版";
-        string ext = TargetFormat(source);
         for (int number = 1; ; number++)
         {
             string name = number == 1 ? stem : $"{stem} ({number})";
@@ -370,9 +383,8 @@ internal sealed class MainWindow : Form
         return save.FileName;
     }
 
-    private static async Task ConvertFileAsync(string source, string destination)
+    private static async Task ConvertFileAsync(string source, string destination, string targetFormat)
     {
-        string targetFormat = TargetFormat(source);
         string sourceFormat = targetFormat == "bnf" ? "bnl" : "bnf";
         string root = AppContext.BaseDirectory;
         string template = Path.Combine(root, "Resources", $"target.{targetFormat}");

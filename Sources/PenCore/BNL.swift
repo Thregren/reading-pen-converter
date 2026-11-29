@@ -30,6 +30,7 @@ public struct BNLRoute: Codable, Sendable, Equatable {
     public let index: UInt32?
     public let playlistOffset: Int?
     public let mediaIDs: [Int]
+    public var cyclesAudio: Bool? = nil
 }
 
 public struct BNLMedia: Codable, Sendable, Equatable {
@@ -131,6 +132,13 @@ public struct BNLBook: Sendable {
         return (first, second)
     }
 
+    static func containsGameDirectory(_ data: Data) throws -> Bool {
+        let keys = try validatedPointerKeys(in: data, context: .v103)
+        let raw = try data.u32(0x34)
+        let count = raw == 0 || raw == UInt32.max ? raw : decodePointer(raw, keys.0, keys.1)
+        return count != 0
+    }
+
     public init(data: Data, context: BNLContext) throws {
         try self.init(data: data, context: context, validatedGameRoutes: nil)
     }
@@ -150,7 +158,7 @@ public struct BNLBook: Sendable {
         for id in 0..<count {
             let offset = try pointer(table + id * 8), metadata = try pointer(table + id * 8 + 4)
             let length = (metadata & 0xffffff) * 512
-            if length == 0 { continue }
+            if length == 0 || (validatedGameRoutes != nil && metadata == Int(UInt32.max)) { continue }
             guard offset >= table + count * 8, length <= data.count, offset <= data.count - length else {
                 throw PenError.invalid("BNL 媒体 \(id) 超出文件边界。")
             }
@@ -160,7 +168,12 @@ public struct BNLBook: Sendable {
         if let validatedGameRoutes {
             routes = validatedGameRoutes
         } else {
-            routes = try Self.audioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
+            do {
+                routes = try Self.audioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
+            } catch {
+                guard try pointer(0x34) == 0 else { throw error }
+                routes = try Self.extendedAudioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
+            }
         }
         let seed = Int(try data.u32(0x160) & 255)
         self.audioKeys = (0..<16).map { Self.key(context.table1[(seed + $0) & 255]) }
@@ -196,7 +209,9 @@ public struct BNLBook: Sendable {
             let playlist = try pointer(routeTable + (Int(index) + 1) * 4)
             guard playlist >= mappingEnd, playlist <= table - 2 else { throw PenError.invalid("BNL 播放表越界。") }
             let number = Int(try data.u16(playlist))
-            guard number <= (table - playlist - 2) / 2 else { throw PenError.invalid("BNL 播放列表长度越界。") }
+            guard number & 0xffe0 != 0xf820, number <= (table - playlist - 2) / 2 else {
+                throw PenError.invalid("BNL 播放列表长度越界或使用专用轮换标记。")
+            }
             let ids = try (0..<number).map { Int(try data.u16(playlist + 2 + $0 * 2)) }
             guard ids.allSatisfy({ trackIDs.contains($0) }) else { throw PenError.invalid("BNL 播放表引用了不存在的媒体。") }
             return BNLRoute(code: code, index: index, playlistOffset: playlist, mediaIDs: ids)
@@ -204,9 +219,9 @@ public struct BNLBook: Sendable {
     }
 
     /// Each registration slot stores an explicit playlist pointer index or an empty marker.
-    /// The mapped indices must cover the pointer table once, including when OIDs are reordered.
+    /// Some game packages retain unreachable playlist rows in a larger, independently counted table.
     static func registrationIndices(in data: Data, routeTable: Int, mappingStart: Int,
-                                    mappingEnd: Int) throws -> [UInt32?] {
+                                    mappingEnd: Int, verifiedPointerCount: Int? = nil) throws -> [UInt32?] {
         guard routeTable >= 0x200, mappingStart >= routeTable + 4, mappingStart <= mappingEnd,
               mappingEnd <= data.count, (mappingStart - routeTable) % 4 == 0,
               (mappingEnd - mappingStart) % 4 == 0 else {
@@ -214,7 +229,7 @@ public struct BNLBook: Sendable {
         }
         let slotCount = (mappingEnd - mappingStart) / 4
         let pointerCount = (mappingStart - routeTable) / 4 - 1
-        guard pointerCount <= slotCount else {
+        guard verifiedPointerCount.map({ $0 == pointerCount }) ?? (pointerCount <= slotCount) else {
             throw PenError.invalid("BNL 指针数量与注册映射不一致。")
         }
         var seen = [Bool](repeating: false, count: pointerCount)
@@ -227,7 +242,7 @@ public struct BNLBook: Sendable {
             seen[Int(index)] = true
             return index
         }
-        guard seen.allSatisfy({ $0 }) else {
+        guard verifiedPointerCount != nil || seen.allSatisfy({ $0 }) else {
             throw PenError.invalid("BNL 指针数量与注册映射不一致。")
         }
         return indices

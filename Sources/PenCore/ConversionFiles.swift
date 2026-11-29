@@ -20,13 +20,13 @@ public enum ConversionFiles {
                     guard try sibling.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                         throw PenError.invalid("不是普通文件")
                     }
-                    existing = try .init(name: sibling.lastPathComponent, data: Data(contentsOf: sibling))
+                    existing = try .init(name: sibling.lastPathComponent, data: Data(contentsOf: sibling, options: .mappedIfSafe))
                 } catch {
                     if skipUnverifiableSiblings { continue }
                     throw PenError.invalid("无法完成同目录 BNF 冲突检查：\(sibling.lastPathComponent)：\(error.localizedDescription)。请使用可完整检查的输出目录。")
                 }
                 if let conflict = PackageConflicts.detect([existing, candidate]).first {
-                    throw PenError.invalid("与同目录的 \(sibling.lastPathComponent) 存在点读码冲突（\(conflict.affectedCodes.start)…\(conflict.affectedCodes.end)），未保存。改文件名不能消除码段冲突。")
+                    throw PenError.registrationConflict("与同目录的 \(sibling.lastPathComponent) 存在点读码冲突（\(conflict.affectedCodes.start)…\(conflict.affectedCodes.end)），未保存。改文件名不能消除码段冲突。")
                 }
             }
         }

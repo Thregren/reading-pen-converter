@@ -8,9 +8,7 @@ func run() throws {
     var args = Array(CommandLine.arguments.dropFirst())
     guard args.count >= 2 else {
         print("用法：penconvert inspect <文件>\n      penconvert scan <目录>\n      penconvert audit-bnf <目录>\n      penconvert extract-firmware <固件> <新目录>\n      penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only\n      penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only\n      penconvert extract-bnf <BNF文件> <新目录>\n      penconvert extract-bnl <BNL文件> <新目录>\n      penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>\n      penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>")
-        #if os(macOS)
-        print("      penconvert convert-bnl-to-a8s <游戏BNL> <输出文件夹>")
-        #endif
+        print("      penconvert convert-kind <BNF或BNL>\n      penconvert convert-bnl-to-a8s <BNL> <输出文件夹>")
         print("      penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]")
         print("inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。")
         exit(1)
@@ -58,14 +56,12 @@ func run() throws {
         let report = FolderPackageConversion.convert(sources, templates: url)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         print(String(decoding: try encoder.encode(report), as: UTF8.self))
+    } else if args[0] == "convert-kind", args.count == 2 {
+        if try A8SGameConversion.required(for: url) { print("nob") }
+        else { print(try AudioPackageConversion.targetExtension(for: url)) }
     } else if args[0] == "convert-bnl-to-a8s", args.count == 3 || args.count == 4 {
-        #if os(macOS)
-        let (destination, _) = try A8SGameConversion.convert(url,
-            in: URL(fileURLWithPath: args[2], isDirectory: true))
-        print(destination.path)
-        #else
-        throw PenError.invalid("当前游戏制包入口适用于 macOS 版。")
-        #endif
+        let outputs = try A8SGameConversion.convertAll(url, in: URL(fileURLWithPath: args[2], isDirectory: true))
+        for output in outputs { print(output.url.path) }
     } else if args[0] == "extract-a8s-source", args.count == 3 {
         let result = try BNLGameEntries.extractAudio(source: url, to: URL(fileURLWithPath: args[2]))
         print("已导出 \(result.media.count) 段源媒体。")

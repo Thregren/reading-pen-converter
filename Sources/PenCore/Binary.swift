@@ -7,7 +7,13 @@ import CryptoKit
 
 public enum PenError: Error, LocalizedError, Sendable {
     case invalid(String)
-    public var errorDescription: String? { if case let .invalid(message) = self { return message }; return nil }
+    case registrationConflict(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalid(let message), .registrationConflict(let message): return message
+        }
+    }
 }
 public extension Data {
     func u16(_ offset: Int) throws -> UInt16 {

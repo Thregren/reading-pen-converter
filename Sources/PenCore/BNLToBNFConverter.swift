@@ -64,8 +64,21 @@ public enum BNLToBNFConverter {
         var audio = [Data](repeating: Data(), count: tracks.count)
         var donors: [SameBookMP3Repair.Donor] = []
         var damaged: [(index: Int, allocation: Data)] = []
+        var strippedHeaders: [Int] = []
         for (index, track) in tracks.enumerated() {
-            let allocation = try source.allocatedAudio(track)
+            var allocation = try source.allocatedAudio(track)
+            if allocation.starts(with: [0x6d, 0x8f, 0x38, 0xfe, 0, 0]),
+               allocation.count >= 14, allocation[10..<14].elementsEqual("TSSE".utf8),
+               allocation[6..<10].allSatisfy({ $0 < 128 }) {
+                let start = 10 + allocation[6..<10].reduce(0) { ($0 << 7) | Int($1) }
+                if start <= allocation.count {
+                    let payload = Data(allocation.dropFirst(start))
+                    if MP3Structure.bounds(payload) != nil {
+                        allocation = payload
+                        strippedHeaders.append(track.id)
+                    }
+                }
+            }
             if let bounds = MP3Structure.bounds(allocation) {
                 let bytes = Data(allocation.prefix(bounds.contentEnd))
                 if (try? MP3Decoder.validate(bytes)) != nil {
@@ -96,6 +109,6 @@ public enum BNLToBNFConverter {
             mappedRouteCount: source.routes.filter { $0.index != nil }.count,
             emptySlotCount: source.routes.filter { $0.index == nil }.count,
             omittedEventFieldOffsets: opaqueEvents.map(\.fieldOffset), omittedEvents: opaqueEvents,
-            limitations: BNFWriter.limitations + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
+            limitations: BNFWriter.limitations + (strippedHeaders.isEmpty ? [] : ["已从媒体 \(strippedHeaders) 移除异常标记的元数据头；保留并校验完整的 MP3 帧。"]) + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
     }
 }

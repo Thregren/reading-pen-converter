@@ -16,7 +16,7 @@ public enum BNLPackageConflicts {
                 guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw PenError.invalid("不是普通文件。")
                 }
-                existing = try bounds(data: Data(contentsOf: file), context: context)
+                existing = try bounds(data: Data(contentsOf: file, options: .mappedIfSafe), context: context)
             } catch {
                 if skipUnverifiableSiblings { continue }
                 throw PenError.invalid("无法检查同目录 BNL「\(file.lastPathComponent)」：\(error.localizedDescription)")
@@ -24,7 +24,7 @@ public enum BNLPackageConflicts {
             let low = max(candidate.lowerBound, existing.lowerBound)
             let high = min(candidate.upperBound, existing.upperBound)
             guard low > high else {
-                throw PenError.invalid("与同目录 BNL「\(file.lastPathComponent)」的注册范围 \(existing.lowerBound)…\(existing.upperBound) 冲突：重叠点读码 \(low)…\(high)（包括空槽）。请使用不含冲突点读包的目录。")
+                throw PenError.registrationConflict("与同目录 BNL「\(file.lastPathComponent)」的注册范围 \(existing.lowerBound)…\(existing.upperBound) 冲突：重叠点读码 \(low)…\(high)（包括空槽）。请使用不含冲突点读包的目录。")
             }
         }
     }

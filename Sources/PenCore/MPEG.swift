@@ -65,6 +65,60 @@ public enum MP3Structure {
         return start
     }
 
+    /// Concatenates independent Layer III frame streams without re-encoding. Per-file headers and tags
+    /// cannot be carried into a single stream with a different duration and seek table.
+    static func join(_ first: Data, _ second: Data) -> Data? {
+        struct Format: Equatable {
+            let version: UInt8
+            let sampleRate: UInt8
+            let mono: Bool
+
+            init(_ data: Data, at offset: Int) {
+                version = (data[offset + 1] >> 3) & 3
+                sampleRate = (data[offset + 2] >> 2) & 3
+                mono = data[offset + 3] >> 6 == 3
+            }
+
+            func crcEnd(_ data: Data, at offset: Int) -> Int {
+                offset + 4 + (data[offset + 1] & 1 == 0 ? 2 : 0)
+            }
+
+            var sideInfoLength: Int {
+                if version == 3 { return mono ? 17 : 32 }
+                return mono ? 9 : 17
+            }
+        }
+
+        func frames(_ data: Data) -> (range: Range<Int>, format: Format)? {
+            guard let bounds = bounds(data), let firstLength = frameLength(data, bounds.audioStart) else { return nil }
+            let first = bounds.audioStart
+            let format = Format(data, at: first)
+            let marker = format.crcEnd(data, at: first) + format.sideInfoLength
+            let frameLimit = first + firstLength
+            let hasXingHeader = marker + 4 <= frameLimit &&
+                (data[marker..<marker + 4].elementsEqual("Xing".utf8) ||
+                 data[marker..<marker + 4].elementsEqual("Info".utf8))
+            let vbri = first + 36
+            let hasVBRIHeader = vbri + 4 <= frameLimit && data[vbri..<vbri + 4].elementsEqual("VBRI".utf8)
+            let start = hasXingHeader || hasVBRIHeader ? frameLimit : first
+            guard start < bounds.frameEnd else { return nil }
+            let sideInfo = format.crcEnd(data, at: start)
+            // A clip that starts inside an earlier frame's bit reservoir is not independently joinable.
+            guard sideInfo + 1 < bounds.frameEnd, data[sideInfo] == 0,
+                  format.version != 3 || data[sideInfo + 1] & 128 == 0 else { return nil }
+            var offset = start
+            while offset < bounds.frameEnd {
+                guard let length = frameLength(data, offset), Format(data, at: offset) == format else { return nil }
+                offset += length
+            }
+            return (start..<bounds.frameEnd, format)
+        }
+        guard let left = frames(first), let right = frames(second), left.format == right.format else { return nil }
+        var result = first.subdata(in: left.range)
+        result.append(contentsOf: second[right.range])
+        return result
+    }
+
     public static func bounds(_ data: Data) -> Bounds? {
         guard let start = audioStart(data) else { return nil }
         var cursor = start, frames = 0

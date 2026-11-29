@@ -9,6 +9,7 @@ final class Workspace: ObservableObject {
         let id = UUID()
         let url: URL
         let report: ArtifactReport?
+        let requiresNOB: Bool
         let error: String?
     }
     @Published var items: [Item] = []
@@ -66,19 +67,22 @@ final class Workspace: ObservableObject {
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 packages.map { url -> Item in
-                    do { return Item(url: url, report: try Inspector.inspect(url), error: nil) }
-                    catch { return Item(url: url, report: nil, error: error.localizedDescription) }
+                    let requiresNOB = (try? A8SGameConversion.required(for: url)) == true
+                    do { return Item(url: url, report: try Inspector.inspect(url), requiresNOB: requiresNOB, error: nil) }
+                    catch { return Item(url: url, report: nil, requiresNOB: requiresNOB, error: error.localizedDescription) }
                 }
             }.value
             let existing = Set(items.map(\.url))
             items.append(contentsOf: result.filter { !existing.contains($0.url) })
             if let opened = result.first { selection = items.first { $0.url == opened.url }?.id }
             busy = false
-            if result.count == 1, let report = result.first?.report {
+            if result.count == 1, let opened = result.first {
                 NSApp.activate(ignoringOtherApps: true)
-                if report.gameEntries?.slots.isEmpty == false { convertGame() }
-                else if report.format.hasPrefix("🐛 BNL") { convertBNLToBNF() }
-                else if report.format.hasPrefix("BNF"), report.details["完整目录"] == "已验证" { convertBNFToBNL() }
+                if opened.requiresNOB { convertGame() }
+                else if let report = opened.report {
+                    if report.format.hasPrefix("🐛 BNL") { convertBNLToBNF() }
+                    else if report.format.hasPrefix("BNF"), report.details["完整目录"] == "已验证" { convertBNFToBNL() }
+                }
             }
         }
     }
@@ -136,9 +140,8 @@ final class Workspace: ObservableObject {
                 progressText = "正在转换 \(index + 1)/\(sources.count) · \(source.lastPathComponent)"
                 do {
                     repaired += try await Task.detached(priority: .userInitiated) {
-                        if source.pathExtension.lowercased() == "bnl",
-                           try Inspector.inspect(source).gameEntries?.slots.isEmpty == false {
-                            _ = try Self.makeGame(source, in: folder)
+                        if try A8SGameConversion.required(for: source) {
+                            _ = try A8SGameConversion.convertAll(source, in: folder)
                             return 0
                         }
                         let ext = try AudioPackageConversion.targetExtension(for: source)
@@ -156,33 +159,30 @@ final class Workspace: ObservableObject {
             busy = false
         }
     }
-    private nonisolated static func makeGame(_ source: URL, in folder: URL) throws -> (URL, A8SGameConversion.Report) {
-        try A8SGameConversion.convert(source, in: folder)
-    }
-
     func convertGame() {
-        guard let source = current?.url, let games = current?.report?.gameEntries else { return }
-        guard games.status == "static_candidates" else {
-            message = "这个游戏包的入口还需要复核。\n" + games.issues.joined(separator: "\n")
-            return
-        }
+        guard let source = current?.url, !busy else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "生成游戏包"
-        panel.message = "选择 A8S 游戏包的保存文件夹"
+        panel.prompt = "开始转换"
+        panel.message = "选择 A8S 点读包的保存文件夹"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
-        progressText = "正在转换题库、音频和游戏入口…"
+        progressText = "正在生成 A8S 点读包…"
         outcome = nil
         busy = true
         Task {
             do {
-                let (destination, report) = try await Task.detached(priority: .userInitiated) {
-                    try Self.makeGame(source, in: folder)
+                let outputs = try await Task.detached(priority: .userInitiated) {
+                    try A8SGameConversion.convertAll(source, in: folder)
                 }.value
-                completed(source: source, destination: destination, title: "A8S 游戏包已生成",
-                          summary: "保留 \(report.stagedEntries.count) 个游戏入口。装笔试用前请查看同目录的转换报告。")
+                if outputs.count == 1, let output = outputs.first {
+                    completed(source: source, destination: output.url, title: "A8S 点读包已生成",
+                              summary: "已保存 \(output.url.lastPathComponent)。转换详情见同目录报告。")
+                } else {
+                    completed(source: source, destination: folder, title: "A8S 点读包已生成",
+                              summary: "分别保存了 \(outputs.count) 个版本。每次装入笔中使用一个版本。")
+                }
             } catch { message = error.localizedDescription }
             busy = false
         }
@@ -527,9 +527,9 @@ struct ContentView: View {
         let isBNF = item.report?.format.hasPrefix("BNF") == true && item.report?.details["完整目录"] == "已验证"
         Text(item.url.deletingPathExtension().lastPathComponent)
             .font(.title2.bold()).lineLimit(2).truncationMode(.middle)
-        if item.report?.gameEntries?.slots.isEmpty == false {
-            Text("🐛 BNL → 小时候的🐸 A8S 游戏包").font(.headline)
-            Button("生成 A8S 游戏包…", action: model.convertGame)
+        if item.requiresNOB {
+            Text("🐛 BNL → 小时候的🐸 A8S NOB").font(.headline)
+            Button("转换为 A8S 点读包…", action: model.convertGame)
                 .buttonStyle(.borderedProminent).controlSize(.large)
         } else if isBNL || isBNF {
             Text(isBNL ? "🐛 BNL → 小时候的🐸 BNF" : "小时候的🐸 BNF → 🐛 BNL").font(.headline)

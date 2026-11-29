@@ -16,10 +16,14 @@ public enum FolderPackageConversion {
     private struct Receipt: Decodable {
         let sourceSHA256: String
         let outputSHA256: String
+        let variant: String?
+        let languageVariant: String?
+        let variantCount: Int?
     }
 
     /// Batch discovery finishes before writing any new packages into the source directories.
-    public static func convert(_ urls: [URL], templates: URL) -> Report {
+    public static func convert(_ urls: [URL], templates: URL,
+                               progress: ((Int, Int, URL) -> Void)? = nil) -> Report {
         let manager = FileManager.default
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         var skipped: [Issue] = []
@@ -60,7 +64,7 @@ public enum FolderPackageConversion {
         // Existing output receipts distinguish generated files from new inputs on repeated drops.
         // Check the output hash before trusting a receipt from a previous conversion.
         var sources: [URL] = []
-        var existing: [URL: [String: Set<String>]] = [:]
+        var existing: [String: [(URL, Receipt)]] = [:]
         for package in packages.sorted(by: { $0.path < $1.path }) {
             let ext = package.pathExtension.lowercased()
             let receiptURL = package.appendingPathExtension("conversion.json")
@@ -68,42 +72,43 @@ public enum FolderPackageConversion {
                let receipt = try? JSONDecoder().decode(Receipt.self, from: raw),
                let data = try? Data(contentsOf: package, options: .mappedIfSafe),
                data.sha256 == receipt.outputSHA256 {
-                existing[package.deletingLastPathComponent(), default: [:]][ext, default: []].insert(receipt.sourceSHA256)
+                existing[receipt.sourceSHA256, default: []].append((package, receipt))
             } else if ext != "nob" {
                 sources.append(package)
             }
         }
 
         var converted = 0, alreadyConverted = 0, repaired = 0
-        for source in sources {
+        for (index, source) in sources.enumerated() {
+            progress?(index + 1, sources.count, source)
             do {
                 let folder = source.deletingLastPathComponent()
                 let templateExtension = try AudioPackageConversion.targetExtension(for: source)
-                let useGameFormat: Bool
-                #if os(macOS)
-                useGameFormat = templateExtension == "bnf"
-                    ? !(BNLGameEntries.inspect(try Data(contentsOf: source, options: .mappedIfSafe)).slots.isEmpty)
-                    : false
-                #else
-                useGameFormat = false
-                #endif
-                let outputExtension = useGameFormat ? "nob" : templateExtension
-                if let hashes = existing[folder]?[outputExtension],
-                   hashes.contains(try Data(contentsOf: source, options: .mappedIfSafe).sha256) {
+                let data = try Data(contentsOf: source, options: .mappedIfSafe)
+                let useNOB = try templateExtension == "bnf" && A8SGameConversion.prefersNOB(data)
+                let outputExtension = useNOB ? "nob" : templateExtension
+                let split = folder.appendingPathComponent(source.deletingPathExtension().lastPathComponent + "-转换")
+                if alreadySaved(existing[data.sha256] ?? [], extension: outputExtension, in: folder, split: split) {
                     alreadyConverted += 1
                     continue
                 }
-                if useGameFormat {
-                    _ = try A8SGameConversion.convert(source, in: folder)
+                if useNOB {
+                    _ = try A8SGameConversion.convertAll(source, in: folder)
                 } else {
-                    let destination = try AudioPackageConversion.batchDestination(for: source, in: folder)
                     let template = templates.appendingPathComponent("target").appendingPathExtension(templateExtension)
                     guard manager.isReadableFile(atPath: template.path) else {
                         throw PenError.invalid("应用缺少目标格式模板。")
                     }
-                    let summary = try AudioPackageConversion.convert(source, template: template, to: destination,
-                                                                     skipUnverifiableSiblings: true)
-                    repaired += summary.repaired
+                    let destination = try AudioPackageConversion.batchDestination(for: source, in: folder)
+                    do {
+                        repaired += try AudioPackageConversion.convert(source, template: template, to: destination,
+                                                                       skipUnverifiableSiblings: true).repaired
+                    } catch PenError.registrationConflict {
+                        try manager.createDirectory(at: split, withIntermediateDirectories: true)
+                        let isolated = try AudioPackageConversion.batchDestination(for: source, in: split)
+                        repaired += try AudioPackageConversion.convert(source, template: template, to: isolated,
+                                                                       skipUnverifiableSiblings: true).repaired
+                    }
                 }
                 converted += 1
             } catch {
@@ -111,5 +116,19 @@ public enum FolderPackageConversion {
             }
         }
         return Report(converted: converted, alreadyConverted: alreadyConverted, repaired: repaired, skipped: skipped)
+    }
+
+    private static func alreadySaved(_ artifacts: [(URL, Receipt)], extension ext: String, in folder: URL, split: URL) -> Bool {
+        let splitPrefix = split.path + "/"
+        let receipts = artifacts.compactMap { url, receipt -> Receipt? in
+            guard url.pathExtension.lowercased() == ext,
+                  url.deletingLastPathComponent().path == folder.path || url.path.hasPrefix(splitPrefix) else { return nil }
+            return receipt
+        }
+        if receipts.contains(where: { $0.variant == nil && $0.languageVariant == nil && ($0.variantCount ?? 1) == 1 }) {
+            return true
+        }
+        let variants = Set(receipts.compactMap { $0.variant ?? $0.languageVariant })
+        return variants.count >= max(2, receipts.compactMap(\.variantCount).max() ?? 2)
     }
 }
