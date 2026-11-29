@@ -171,6 +171,26 @@ extension BNLWriterTests {
 }
 
 extension BNLWriterTests {
+    func testPermutedRegistrationUsesExplicitPlaylistIndices() throws {
+        let points = [BNLWritePoint(code: 721001, mediaIDs: [0, 1]),
+                      .init(code: 721003, mediaIDs: [1]),
+                      .init(code: 721004, mediaIDs: [0])]
+        var data = try BNLWriter.build(header: header(), context: .v103, points: points,
+                                       audio: [MP3TestFixture.tone, MP3TestFixture.tone])
+        let mapStart = Int(try data.u32(0x19c)) - 4 * 4
+        data[mapStart] = 2
+        data[mapStart + 12] = 0
+        let book = try BNLBook(data: data, context: .v103)
+        XCTAssertEqual(book.routes.map(\.code), [721001, 721002, 721003, 721004])
+        XCTAssertEqual(book.routes.map(\.index), [2, nil, 1, 0])
+        XCTAssertEqual(book.routes.map(\.mediaIDs), [[0], [], [1], [0, 1]])
+
+        data[mapStart + 12] = 2
+        XCTAssertThrowsError(try BNLBook(data: data, context: .v103))
+        data[mapStart + 12] = 3
+        XCTAssertThrowsError(try BNLBook(data: data, context: .v103))
+    }
+
     func testInspectorAcceptsValidBNLWithIndexBeyond128KiB() throws {
         let codes: [UInt32] = [721000, 721001, 721002, 721003, 753768]
         let points = codes.map { BNLWritePoint(code: $0, mediaIDs: [0]) }

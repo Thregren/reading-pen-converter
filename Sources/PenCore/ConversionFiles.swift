@@ -3,7 +3,8 @@ import Foundation
 public enum ConversionFiles {
     /// Saves a newly generated package and its scope/validation receipt together.
     /// Existing files are never replaced.
-    public static func save<T: Encodable>(_ data: Data, report: T, to destination: URL, bnlContext: BNLContext? = nil) throws {
+    public static func save<T: Encodable>(_ data: Data, report: T, to destination: URL, bnlContext: BNLContext? = nil,
+                                          skipUnverifiableSiblings: Bool = false) throws {
         let receipt = destination.appendingPathExtension("conversion.json")
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path), !fm.fileExists(atPath: receipt.path) else {
@@ -21,6 +22,7 @@ public enum ConversionFiles {
                     }
                     existing = try .init(name: sibling.lastPathComponent, data: Data(contentsOf: sibling))
                 } catch {
+                    if skipUnverifiableSiblings { continue }
                     throw PenError.invalid("无法完成同目录 BNF 冲突检查：\(sibling.lastPathComponent)：\(error.localizedDescription)。请使用可完整检查的输出目录。")
                 }
                 if let conflict = PackageConflicts.detect([existing, candidate]).first {
@@ -30,7 +32,8 @@ public enum ConversionFiles {
         }
         if destination.pathExtension.lowercased() == "bnl" {
             guard let context = bnlContext else { throw PenError.invalid("保存 BNL 需要固件解码参数，以检查同目录码段冲突。") }
-            try BNLPackageConflicts.validateCandidate(data: data, context: context, directory: destination.deletingLastPathComponent())
+            try BNLPackageConflicts.validateCandidate(data: data, context: context, directory: destination.deletingLastPathComponent(),
+                                                      skipUnverifiableSiblings: skipUnverifiableSiblings)
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let receiptData = try encoder.encode(report)

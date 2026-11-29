@@ -3,7 +3,8 @@ import Foundation
 /// Checks the full registered bounds used by v103's active-book cache, including
 /// unmapped slots. It does not model physical OID recognition or refresh caches.
 public enum BNLPackageConflicts {
-    public static func validateCandidate(data: Data, context: BNLContext, directory: URL) throws {
+    public static func validateCandidate(data: Data, context: BNLContext, directory: URL,
+                                         skipUnverifiableSiblings: Bool = false) throws {
         let candidate = try bounds(data: data, context: context)
         let files = try FileManager.default.contentsOfDirectory(at: directory,
             includingPropertiesForKeys: [.isRegularFileKey], options: [])
@@ -17,6 +18,7 @@ public enum BNLPackageConflicts {
                 }
                 existing = try bounds(data: Data(contentsOf: file), context: context)
             } catch {
+                if skipUnverifiableSiblings { continue }
                 throw PenError.invalid("无法检查同目录 BNL「\(file.lastPathComponent)」：\(error.localizedDescription)")
             }
             let low = max(candidate.lowerBound, existing.lowerBound)

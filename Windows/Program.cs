@@ -7,6 +7,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -52,6 +53,14 @@ internal sealed class MainWindow : Form
         Visible = false,
     };
 
+    private readonly Button skippedButton = new()
+    {
+        Text = "查看跳过详情",
+        AutoSize = true,
+        Padding = new Padding(10, 5, 10, 5),
+        Visible = false,
+    };
+
     private readonly Panel dropPanel = new()
     {
         Dock = DockStyle.Fill,
@@ -87,7 +96,7 @@ internal sealed class MainWindow : Form
 
         var dropPrompt = new Label
         {
-            Text = "拖入一个或多个 BNF、BNL 点读包",
+            Text = "拖入 BNF、BNL 点读包或整个文件夹\n文件夹里的转换结果会保存到各原文件旁",
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
@@ -115,6 +124,7 @@ internal sealed class MainWindow : Form
         pickButton.FlatAppearance.BorderSize = 0;
         actions.Controls.Add(pickButton);
         actions.Controls.Add(showOutputButton);
+        actions.Controls.Add(skippedButton);
 
         var layout = new TableLayoutPanel
         {
@@ -134,6 +144,7 @@ internal sealed class MainWindow : Form
 
         pickButton.Click += ChoosePackage;
         showOutputButton.Click += ShowOutput;
+        skippedButton.Click += (_, _) => ShowError(skippedDetails);
         EnableDrop(this);
         ResumeLayout(true);
     }
@@ -168,7 +179,7 @@ internal sealed class MainWindow : Form
     private static string[]? DroppedPackages(DragEventArgs e)
     {
         if (e.Data?.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files
-            && files.All(path => IsPackage(path) && File.Exists(path)))
+            && files.Any(path => Directory.Exists(path) || IsPackage(path)))
             return files;
         return null;
     }
@@ -200,6 +211,15 @@ internal sealed class MainWindow : Form
         if (busy || paths.Length == 0)
             return;
         var sources = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string? sourceFolder = sources.FirstOrDefault(Directory.Exists);
+        if (sourceFolder is not null)
+        {
+            await ConvertFoldersAsync(sources, sourceFolder);
+            return;
+        }
+        sources = sources.Where(IsPackage).ToArray();
+        if (sources.Length == 0)
+            return;
         bool batch = sources.Length > 1;
         string? singleOutput = null;
         string folder;
@@ -225,6 +245,7 @@ internal sealed class MainWindow : Form
         busy = true;
         pickButton.Enabled = false;
         showOutputButton.Visible = false;
+        skippedButton.Visible = false;
         outputFolder = null;
         var failures = new List<string>();
         try
@@ -247,12 +268,57 @@ internal sealed class MainWindow : Form
             if (converted > 0)
             {
                 outputFolder = folder;
+                showOutputButton.Text = "打开输出文件夹";
                 showOutputButton.Visible = true;
             }
             status.Text = batch ? $"已转换 {converted} 个 · 失败 {failures.Count} 个"
                 : converted == 1 ? $"已保存 {Path.GetFileName(singleOutput)}" : "转换失败";
             if (failures.Count > 0)
                 ShowError(string.Join(Environment.NewLine, failures));
+        }
+        finally
+        {
+            busy = false;
+            pickButton.Enabled = true;
+        }
+    }
+
+    private string skippedDetails = "";
+
+    private async Task ConvertFoldersAsync(string[] sources, string sourceFolder)
+    {
+        busy = true;
+        pickButton.Enabled = false;
+        showOutputButton.Visible = false;
+        skippedButton.Visible = false;
+        outputFolder = null;
+        status.Text = "正在扫描并转换文件夹…";
+        try
+        {
+            var arguments = new[] { "convert-folder", Path.Combine(AppContext.BaseDirectory, "Resources") };
+            var response = await RunConverterAsync(arguments.Concat(sources));
+            using var json = JsonDocument.Parse(response);
+            var report = json.RootElement;
+            int converted = report.GetProperty("converted").GetInt32();
+            int alreadyConverted = report.GetProperty("alreadyConverted").GetInt32();
+            var skipped = report.GetProperty("skipped").EnumerateArray().Select(issue =>
+                $"{Path.GetRelativePath(sourceFolder, issue.GetProperty("path").GetString()!)} · {issue.GetProperty("reason").GetString()}"
+            ).ToArray();
+            status.Text = converted == 0 && skipped.Length == 0 && alreadyConverted == 0
+                ? "文件夹里没有 BNF 或 BNL 点读包。"
+                : $"已转换 {converted} 个 · 跳过 {skipped.Length} 个"
+                    + (alreadyConverted == 0 ? "" : $" · 已有结果 {alreadyConverted} 个");
+            outputFolder = sourceFolder;
+            showOutputButton.Text = "打开原文件夹";
+            showOutputButton.Visible = true;
+            skippedDetails = string.Join(Environment.NewLine, skipped);
+            skippedButton.Visible = skipped.Length > 0;
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            status.Text = "文件夹转换未完成";
+            skippedDetails = error.Message;
+            skippedButton.Visible = true;
         }
         finally
         {
@@ -309,11 +375,20 @@ internal sealed class MainWindow : Form
         string targetFormat = TargetFormat(source);
         string sourceFormat = targetFormat == "bnf" ? "bnl" : "bnf";
         string root = AppContext.BaseDirectory;
-        string converter = Path.Combine(root, "penconvert.exe");
         string template = Path.Combine(root, "Resources", $"target.{targetFormat}");
-        if (!File.Exists(converter) || !File.Exists(template))
-            throw new IOException("找不到转换程序或所需模板。请重新解压完整的 Windows 构建包。");
+        if (!File.Exists(template))
+            throw new IOException("找不到所需模板。请重新解压完整的 Windows 构建包。");
+        await RunConverterAsync([$"convert-{sourceFormat}-to-{targetFormat}", source, template, destination, "--audio-only"]);
+        if (!File.Exists(destination) || !File.Exists($"{destination}.conversion.json"))
+            throw new IOException("转换程序未生成完整的输出文件。");
+    }
 
+    private static async Task<string> RunConverterAsync(IEnumerable<string> arguments)
+    {
+        string root = AppContext.BaseDirectory;
+        string converter = Path.Combine(root, "penconvert.exe");
+        if (!File.Exists(converter))
+            throw new IOException("找不到转换程序。请重新解压完整的 Windows 构建包。");
         var processInfo = new ProcessStartInfo(converter)
         {
             WorkingDirectory = root,
@@ -324,26 +399,20 @@ internal sealed class MainWindow : Form
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        processInfo.ArgumentList.Add($"convert-{sourceFormat}-to-{targetFormat}");
-        processInfo.ArgumentList.Add(source);
-        processInfo.ArgumentList.Add(template);
-        processInfo.ArgumentList.Add(destination);
-        processInfo.ArgumentList.Add("--audio-only");
+        foreach (var argument in arguments)
+            processInfo.ArgumentList.Add(argument);
 
         using var process = Process.Start(processInfo)
             ?? throw new InvalidOperationException("无法启动转换程序。");
         var readOutput = process.StandardOutput.ReadToEndAsync();
         var readError = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        await readOutput;
         var error = (await readError).Trim();
         if (process.ExitCode != 0)
             throw new InvalidOperationException(error.Length == 0
                 ? $"转换程序退出（代码 {process.ExitCode}）。"
                 : error);
-        if (!File.Exists(destination) || !File.Exists($"{destination}.conversion.json"))
-            throw new IOException("转换程序未生成完整的输出文件。");
-
+        return await readOutput;
     }
 
     private void ShowOutput(object? sender, EventArgs e)

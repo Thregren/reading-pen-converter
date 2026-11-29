@@ -1,4 +1,6 @@
-# A8S 制包接口
+# A8S 官方制包库对照
+
+当前 macOS App 和 `penconvert convert-bnl-to-a8s` 使用 `Sources/PenCore/NOBV3.swift` 原生生成游戏包。下列命令用于生成官方对照样本，也适用于 v0.4.0 的制包组件。
 
 `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o a8s-writer.exe scripts/a8s/a8s_writer.go`
 

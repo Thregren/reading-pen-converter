@@ -182,31 +182,55 @@ public struct BNLBook: Sendable {
         }
         let slots = Int(end - begin) + 1, mappingEnd = Int(try data.u32(0x19c))
         let mappingStart = mappingEnd - slots * 4
-        guard routeTable >= 0x200, mappingStart > routeTable, mappingEnd <= table else {
+        guard mappingEnd <= table else {
             throw PenError.invalid("BNL 注册映射越界。")
         }
+        let indices = try registrationIndices(in: data, routeTable: routeTable,
+                                              mappingStart: mappingStart, mappingEnd: mappingEnd)
         let trackIDs = Set(tracks.map(\.id))
-        var expected: UInt32 = 0, routes: [BNLRoute] = []
-        for slot in 0..<slots {
-            let value = try data.u32(mappingStart + slot * 4)
-            if value == UInt32.max {
-                routes.append(BNLRoute(code: begin + UInt32(slot), index: nil, playlistOffset: nil, mediaIDs: []))
-                continue
+        return try indices.enumerated().map { slot, index in
+            let code = begin + UInt32(slot)
+            guard let index else {
+                return BNLRoute(code: code, index: nil, playlistOffset: nil, mediaIDs: [])
             }
-            guard value == expected else { throw PenError.invalid("BNL 注册映射不是已验证的索引序列。") }
-            expected += 1
-            let playlist = try pointer(routeTable + (Int(value) + 1) * 4)
+            let playlist = try pointer(routeTable + (Int(index) + 1) * 4)
             guard playlist >= mappingEnd, playlist <= table - 2 else { throw PenError.invalid("BNL 播放表越界。") }
             let number = Int(try data.u16(playlist))
             guard number <= (table - playlist - 2) / 2 else { throw PenError.invalid("BNL 播放列表长度越界。") }
             let ids = try (0..<number).map { Int(try data.u16(playlist + 2 + $0 * 2)) }
             guard ids.allSatisfy({ trackIDs.contains($0) }) else { throw PenError.invalid("BNL 播放表引用了不存在的媒体。") }
-            routes.append(BNLRoute(code: begin + UInt32(slot), index: value, playlistOffset: playlist, mediaIDs: ids))
+            return BNLRoute(code: code, index: index, playlistOffset: playlist, mediaIDs: ids)
         }
-        guard routeTable + (Int(expected) + 1) * 4 == mappingStart else {
+    }
+
+    /// Each registration slot stores an explicit playlist pointer index or an empty marker.
+    /// The mapped indices must cover the pointer table once, including when OIDs are reordered.
+    static func registrationIndices(in data: Data, routeTable: Int, mappingStart: Int,
+                                    mappingEnd: Int) throws -> [UInt32?] {
+        guard routeTable >= 0x200, mappingStart >= routeTable + 4, mappingStart <= mappingEnd,
+              mappingEnd <= data.count, (mappingStart - routeTable) % 4 == 0,
+              (mappingEnd - mappingStart) % 4 == 0 else {
+            throw PenError.invalid("BNL 注册映射越界。")
+        }
+        let slotCount = (mappingEnd - mappingStart) / 4
+        let pointerCount = (mappingStart - routeTable) / 4 - 1
+        guard pointerCount <= slotCount else {
             throw PenError.invalid("BNL 指针数量与注册映射不一致。")
         }
-        return routes
+        var seen = [Bool](repeating: false, count: pointerCount)
+        let indices: [UInt32?] = try (0..<slotCount).map { slot in
+            let index = try data.u32(mappingStart + slot * 4)
+            if index == .max { return nil }
+            guard Int(index) < pointerCount, !seen[Int(index)] else {
+                throw PenError.invalid("BNL 注册映射含重复或越界的播放索引。")
+            }
+            seen[Int(index)] = true
+            return index
+        }
+        guard seen.allSatisfy({ $0 }) else {
+            throw PenError.invalid("BNL 指针数量与注册映射不一致。")
+        }
+        return indices
     }
 
     public func allocatedAudio(_ track: BNLMedia) throws -> Data {

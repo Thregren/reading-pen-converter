@@ -45,6 +45,52 @@ public struct BNLGameEntries: Codable, Sendable {
         return try BNLBook(data: data, context: .v103, validatedGameRoutes: routes)
             .extract(sourceFilename: source.lastPathComponent, to: destination)
     }
+
+    static func readForConversion(_ data: Data) throws -> (book: BNLBook, games: [NOBV3.Game], entries: [String: Int]) {
+        let directory = try GameDirectory(data)
+        let report = try directory.inspect()
+        guard report.status == "static_candidates", !report.slots.isEmpty,
+              let index = report.gameDirectoryOffset, let media = report.mediaTableOffset else {
+            throw PenError.invalid("游戏入口尚未得到明确识别。" + report.issues.joined(separator: " "))
+        }
+        let registered = try directory.registration()
+        let routes = try directory.playbackRoutes(registered, directory: index, media: media,
+                                                  tracks: directory.pointer(0x20)).ordinary
+            .filter { !$0.mediaIDs.isEmpty }
+        let codes = Set(routes.map(\.code))
+        var games: [NOBV3.Game] = []
+        var entries: [String: Int] = [:]
+        for slot in report.slots {
+            let start = try directory.word(index + 4*slot.index)
+            let end = slot.index + 1 < (try directory.pointer(0x34)) ? try directory.word(index + 4*(slot.index + 1)) : media
+            let (vector, offsets) = try directory.questionPositions(start: start, end: end, count: slot.questions)
+            let perRound = try directory.word(start+8), strategy = try directory.word(start+12)
+            guard slot.questions <= UInt8.max, (1...slot.questions).contains(perRound), strategy == 0 || strategy == 1,
+                  slot.entries.allSatisfy({ $0.activeBookIDs == nil }) else {
+                throw PenError.invalid("题组 \(slot.index + 1) 的选题方式或题目数量超出 A8S 支持范围。")
+            }
+            let questions = try zip(offsets, offsets.dropFirst()).map { position, boundary in
+                try directory.readQuestion(at: position, end: boundary, allowedCodes: codes)
+            }
+            let selectors = questions.compactMap(\.selector)
+            let manual = strategy == 0
+            guard manual ? selectors.count == questions.count && Set(selectors).count == selectors.count
+                         : selectors.isEmpty, let first = questions.first else {
+                throw PenError.invalid("题组 \(slot.index + 1) 的选题点不唯一或与出题方式不符。")
+            }
+            let opening = try directory.word(start+16), ending = try directory.word(start+20)
+            let selectAgain = manual && vector > start+72 ? try directory.word(start+72) : first.error
+            for code in Set(slot.entries.map { UInt32($0.oid) }).sorted() {
+                guard entries.updateValue(slot.index, forKey: String(code)) == nil,
+                      !questions.contains(where: { $0.correct.contains(code) || $0.hints.contains(where: { $0.code == code }) }) else {
+                    throw PenError.invalid("游戏入口 \(code) 与其他入口或答题点冲突。")
+                }
+                games.append(.init(entry: code, manual: manual, perRound: UInt8(perRound), opening: opening,
+                                   ending: ending, selectAgain: selectAgain, questions: questions))
+            }
+        }
+        return (try BNLBook(data: data, context: .v103, validatedGameRoutes: routes), games, entries)
+    }
 }
 
 private struct GameDirectory {
@@ -141,6 +187,41 @@ private struct GameDirectory {
         return meta >> 24 == 1 && length > 0 && position >= table + count*8 && position <= data.count-length
     }
 
+    func questionPositions(start: Int, end: Int, count: Int) throws -> (Int, [Int]) {
+        let vectors = try stride(from: start+72, to: end-4*count, by: 4).filter { try word($0) == $0+4*count }
+        guard vectors.count == 1, let vector = vectors.first else { throw invalid }
+        return (vector, try (0..<count).map { try word(vector+4*$0) } + [end])
+    }
+
+    func readQuestion(at position: Int, end: Int, allowedCodes: Set<UInt32>) throws -> NOBV3.Question {
+        let selection = try data.u32(position)
+        let prompt = try word(position+4)
+        guard let attempts = UInt8(exactly: try word(position+20)), attempts > 0 else { throw invalid }
+        var cursor = position+48
+        var lists: [[UInt32]] = []
+        for _ in 0..<11 {
+            guard cursor+4 <= end else { throw invalid }
+            let size = try word(cursor)
+            cursor += 4
+            guard size <= (end-cursor)/4 else { throw invalid }
+            lists.append(try (0..<size).map { try data.u32(cursor+4*$0) })
+            cursor += size*4
+        }
+        let correct = lists[1], nearby = lists[2]
+        // Some books place the answer icons in a companion registration range. The question
+        // gives the paper OIDs directly, even when the current package has no ordinary audio for them.
+        guard let success = (lists[3] + lists[7]).first(where: { $0 != 65535 }),
+              let error = lists[6].first, let failure = lists[8].first, !correct.isEmpty,
+              lists[5].count == nearby.count, Set(correct).isDisjoint(with: nearby),
+              selection == 0 || allowedCodes.contains(selection),
+              (correct + nearby).allSatisfy({ $0 > 0 && $0 != .max }) else {
+            throw PenError.invalid("题目 \(selection == 0 ? String(prompt) : String(selection)) 的答题点或反馈音不完整。")
+        }
+        let hints = zip(nearby, lists[5]).map { NOBV3.Hint(code: $0, media: Int($1)) }
+        return .init(selector: selection == 0 ? nil : selection, prompt: prompt, success: Int(success),
+                     failure: Int(failure), error: Int(error), attempts: attempts, correct: correct, hints: hints)
+    }
+
     func questionCount(start: Int, end: Int, media: Int, tracks: Int) throws -> Int {
         guard end <= media, start + 72 <= end, try word(start) == 30 else { throw invalid }
         let count = try word(start+4), opening = try word(start+16), ending = try word(start+20)
@@ -150,9 +231,7 @@ private struct GameDirectory {
         }
         guard count <= (end-start-72)/96, try validMedia(opening, table: media, count: tracks),
               try validMedia(ending, table: media, count: tracks) else { throw invalid }
-        let vectors = try stride(from: start+72, to: end-4*count, by: 4).filter { try word($0) == $0+4*count }
-        guard vectors.count == 1, let vector = vectors.first else { throw invalid }
-        let breaks = try (0..<count).map { try word(vector+4*$0) } + [end]
+        let (_, breaks) = try questionPositions(start: start, end: end, count: count)
         for i in 0..<count {
             let start = breaks[i], limit = breaks[i+1]
             guard limit <= end, start+92 <= limit, (limit-start)%4 == 0,
@@ -194,21 +273,22 @@ private struct GameDirectory {
         let table = try pointer(0), mapEnd = try word(0x19c)
         let mapStart = mapEnd - 4*ranges.reduce(0) { $0 + $1.count }
         let listEnd = try directory - pointer(0x190), modes = try pointer(0x30)
-        guard table+4 <= mapStart, mapEnd <= listEnd, listEnd <= directory, modes > 0 else { throw invalid }
-        var routes: [(oid: Int, offset: Int)] = []
-        var pos = mapStart
+        guard mapEnd <= listEnd, listEnd <= directory, modes > 0 else { throw invalid }
+        let indices = try BNLBook.registrationIndices(in: data, routeTable: table,
+                                                       mappingStart: mapStart, mappingEnd: mapEnd)
+        var routes: [(oid: Int, index: UInt32, offset: Int)] = []
+        var slot = 0
         for range in ranges {
             for oid in range {
-                let index = try word(pos)
-                pos += 4
-                if index == Int(UInt32.max) { continue }
-                guard index == routes.count, table+(index+2)*4 <= mapStart else { throw invalid }
-                let offset = try pointer(table+(index+1)*4)
+                let index = indices[slot]
+                slot += 1
+                guard let index else { continue }
+                let offset = try pointer(table+(Int(index)+1)*4)
                 guard offset >= mapEnd, offset < listEnd else { throw invalid }
-                routes.append((oid, offset))
+                routes.append((oid, index, offset))
             }
         }
-        guard table+4*(routes.count+1) == mapStart else { throw invalid }
+        routes.sort { $0.offset < $1.offset }
         var tags: [Int:[Int:[Int]]] = [:]
         var ordinary: [BNLRoute] = []
         for (i, route) in routes.enumerated() {
@@ -231,8 +311,8 @@ private struct GameDirectory {
                 }
             }
             guard p == end else { throw invalid }
-            ordinary.append(.init(code: UInt32(route.oid), index: UInt32(i), playlistOffset: route.offset, mediaIDs: firstMode))
+            ordinary.append(.init(code: UInt32(route.oid), index: route.index, playlistOffset: route.offset, mediaIDs: firstMode))
         }
-        return (tags, ordinary)
+        return (tags, ordinary.sorted { $0.code < $1.code })
     }
 }

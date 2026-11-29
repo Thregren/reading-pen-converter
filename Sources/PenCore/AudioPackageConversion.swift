@@ -30,21 +30,24 @@ public enum AudioPackageConversion {
         }
     }
 
-    public static func convert(_ source: URL, template: URL, to destination: URL) throws -> Summary {
+    public static func convert(_ source: URL, template: URL, to destination: URL,
+                               skipUnverifiableSiblings: Bool = false) throws -> Summary {
         let context = BNLContext.v103
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
         let templateData = try Data(contentsOf: template, options: .mappedIfSafe)
         if try targetExtension(for: source) == "bnf" {
             let book = try BNLBook(data: data, context: context)
             let result = try BNLToBNFConverter.convert(book, template: templateData, nonAudio: .omitWithReport)
-            try ConversionFiles.save(result.data, report: result.report, to: destination)
+            try ConversionFiles.save(result.data, report: result.report, to: destination,
+                                     skipUnverifiableSiblings: skipUnverifiableSiblings)
             return Summary(routes: result.report.mappedRouteCount, media: result.report.mediaCount,
                            omitted: result.report.omittedEventFieldOffsets.count, repaired: result.report.audioRepairs?.count ?? 0)
         }
         let book = try BNFBook(data: data)
         let target = try BNLBook(data: templateData, context: context)
         let result = try BNFToBNLConverter.convert(book, template: target, systemControls: .omitWithReport)
-        try ConversionFiles.save(result.data, report: result.report, to: destination, bnlContext: context)
+        try ConversionFiles.save(result.data, report: result.report, to: destination, bnlContext: context,
+                                 skipUnverifiableSiblings: skipUnverifiableSiblings)
         return Summary(routes: result.report.routeCount, media: result.report.mediaCount,
                        omitted: result.report.omittedSystemControls.count, repaired: 0)
     }

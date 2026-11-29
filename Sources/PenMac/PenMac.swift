@@ -42,15 +42,19 @@ final class Workspace: ObservableObject {
         guard !busy else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = ["bnf", "bnl"].compactMap { UTType(filenameExtension: $0) }
-        panel.prompt = "打开点读包"
-        panel.message = "选择🐛 BNL 或小时候的🐸 BNF 点读包"
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = [.folder] + ["bnf", "bnl"].compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "打开"
+        panel.message = "选择 BNF、BNL 点读包或文件夹。选择文件夹会直接转换并保存到原位置。"
         if panel.runModal() == .OK { load(panel.urls) }
     }
     func load(_ urls: [URL]) {
-        guard !busy else { return }
+        guard !busy, !urls.isEmpty else { return }
         let packages = Array(Set(urls.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
+        if let folder = packages.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) {
+            convertFolders(packages, reveal: folder)
+            return
+        }
         if packages.count > 1, packages.allSatisfy({ ["bnf", "bnl"].contains($0.pathExtension.lowercased()) }) {
             convertBatch(packages)
             return
@@ -61,15 +65,7 @@ final class Workspace: ObservableObject {
         busy = true
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                var paths: [URL] = []
-                for url in urls {
-                    if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                        if let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
-                            paths.append(contentsOf: enumerator.allObjects.compactMap { $0 as? URL }.filter { ["bnl", "nob", "nod", "nos", "noc", "dab", "bnf", "bin", "chp"].contains($0.pathExtension.lowercased()) })
-                        }
-                    } else { paths.append(url) }
-                }
-                return Array(Set(paths)).sorted { $0.path < $1.path }.map { url -> Item in
+                packages.map { url -> Item in
                     do { return Item(url: url, report: try Inspector.inspect(url), error: nil) }
                     catch { return Item(url: url, report: nil, error: error.localizedDescription) }
                 }
@@ -91,8 +87,35 @@ final class Workspace: ObservableObject {
         let converted: Int
         let repaired: Int
         let failures: [String]
+        var alreadyConverted = 0
+        var isFolderConversion = false
     }
     @Published var batchResult: BatchResult?
+
+    private func convertFolders(_ sources: [URL], reveal folder: URL) {
+        guard let resources = Bundle.main.resourceURL else {
+            message = "应用缺少转换资源。"
+            return
+        }
+        progressText = "正在扫描并转换文件夹…"
+        outcome = nil
+        batchResult = nil
+        busy = true
+        Task {
+            let report = await Task.detached(priority: .userInitiated) {
+                FolderPackageConversion.convert(sources, templates: resources)
+            }.value
+            let prefix = folder.path + (folder.path.hasSuffix("/") ? "" : "/")
+            let failures = report.skipped.map { issue in
+                let path = issue.path.hasPrefix(prefix) ? String(issue.path.dropFirst(prefix.count)) : issue.path
+                return "\(path) · \(issue.reason)"
+            }
+            batchResult = BatchResult(folder: folder, converted: report.converted, repaired: report.repaired,
+                                      failures: failures, alreadyConverted: report.alreadyConverted,
+                                      isFolderConversion: true)
+            busy = false
+        }
+    }
 
     private func convertBatch(_ sources: [URL]) {
         let panel = NSOpenPanel()
@@ -134,12 +157,7 @@ final class Workspace: ObservableObject {
         }
     }
     private nonisolated static func makeGame(_ source: URL, in folder: URL) throws -> (URL, A8SGameConversion.Report) {
-        guard let resources = Bundle.main.resourceURL else {
-            throw PenError.invalid("应用缺少 A8S 游戏转换组件。")
-        }
-        let tools = resources.appendingPathComponent("a8s-games", isDirectory: true)
-        return try A8SGameConversion.convert(source, in: folder, tools: tools,
-                                             cli: tools.appendingPathComponent("penconvert"))
+        try A8SGameConversion.convert(source, in: folder)
     }
 
     func convertGame() {
@@ -380,7 +398,7 @@ struct PenMacApp: App {
         .defaultSize(width: 620, height: 475)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("打开点读包…") { model.chooseFiles() }.keyboardShortcut("o")
+                Button("打开点读包或文件夹…") { model.chooseFiles() }.keyboardShortcut("o")
             }
         }
     }
@@ -405,7 +423,17 @@ struct ContentView: View {
                     ProgressView().controlSize(.small)
                 } else if let batch = model.batchResult {
                     Text("批量转换完成").font(.title.bold())
-                    Text("已转换 \(batch.converted) 个 · 失败 \(batch.failures.count) 个")
+                    if batch.converted == 0 && batch.failures.isEmpty && batch.alreadyConverted == 0 {
+                        Text("文件夹里没有 BNF 或 BNL 点读包。")
+                    } else {
+                        Text("已转换 \(batch.converted) 个 · 跳过 \(batch.failures.count) 个")
+                    }
+                    if batch.isFolderConversion && batch.converted > 0 {
+                        Text("转换结果已保存到各原文件旁。").foregroundStyle(.secondary)
+                    }
+                    if batch.alreadyConverted > 0 {
+                        Text("\(batch.alreadyConverted) 个点读包已有转换结果。").foregroundStyle(.secondary)
+                    }
                     if batch.repaired > 0 {
                         Text("已从同书修复 \(batch.repaired) 段录音。").font(.callout)
                     }
@@ -417,8 +445,10 @@ struct ContentView: View {
                         }.frame(maxHeight: 100)
                     }
                     HStack {
-                        Button("选择其他点读包…", action: model.chooseFiles)
-                        Button("打开输出文件夹") { NSWorkspace.shared.open(batch.folder) }
+                        Button("选择点读包或文件夹…", action: model.chooseFiles)
+                        Button(batch.isFolderConversion ? "打开原文件夹" : "打开输出文件夹") {
+                            NSWorkspace.shared.open(batch.folder)
+                        }
                             .buttonStyle(.borderedProminent)
                     }
                 } else if let result = model.outcome, result.source == model.current?.url {
@@ -431,9 +461,9 @@ struct ContentView: View {
                     selectedBook(item)
                 } else {
                     Text("转换点读包").font(.largeTitle.bold())
-                    Text("拖入一个或多个 BNL、BNF 点读包，自动识别转换方向。")
+                    Text("拖入 BNF、BNL 点读包或整个文件夹。\n拖入文件夹会直接转换，结果存到原文件旁。")
                         .foregroundStyle(.secondary)
-                    Button("选择点读包…", action: model.chooseFiles)
+                    Button("选择点读包或文件夹…", action: model.chooseFiles)
                         .buttonStyle(.borderedProminent).controlSize(.large)
                 }
             }

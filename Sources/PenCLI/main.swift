@@ -11,7 +11,8 @@ func run() throws {
         #if os(macOS)
         print("      penconvert convert-bnl-to-a8s <游戏BNL> <输出文件夹>")
         #endif
-        print("inspect、scan、rebuild-bnl、convert-bnl-to-nod 输出 JSON；extract 输出结果摘要。不修改输入文件。")
+        print("      penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]")
+        print("inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。")
         exit(1)
     }
     // Retain the explicit firmware argument accepted by previous CLI versions.
@@ -52,13 +53,15 @@ func run() throws {
         try ConversionFiles.save(result.data, report: result.report, to: destination, bnlContext: context)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         print(String(decoding: try encoder.encode(result.report), as: UTF8.self))
+    } else if args[0] == "convert-folder", args.count >= 3 {
+        let sources = args.dropFirst(2).map { URL(fileURLWithPath: $0) }
+        let report = FolderPackageConversion.convert(sources, templates: url)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        print(String(decoding: try encoder.encode(report), as: UTF8.self))
     } else if args[0] == "convert-bnl-to-a8s", args.count == 3 || args.count == 4 {
         #if os(macOS)
-        let cli = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        let tools = args.count == 4 ? URL(fileURLWithPath: args[3]) : cli.deletingLastPathComponent()
-            .appendingPathComponent("点读包转换.app/Contents/Resources/a8s-games")
         let (destination, _) = try A8SGameConversion.convert(url,
-            in: URL(fileURLWithPath: args[2], isDirectory: true), tools: tools, cli: cli)
+            in: URL(fileURLWithPath: args[2], isDirectory: true))
         print(destination.path)
         #else
         throw PenError.invalid("当前游戏制包入口适用于 macOS 版。")
