@@ -1,44 +1,57 @@
-name: Windows build
-
+name: Windows ARM64 release upload
 on:
   workflow_dispatch:
-
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
 jobs:
-  windows:
-    name: Windows ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: windows-2025
-          - arch: arm64
-            runner: windows-11-arm
+  attach-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: tryswift/setup-swift@ce5fe39afee72fd792fabab6db8ec3005962daf7 # v1.2.0
-        with:
-          swift-version: "6.4.3"
-          windows-toolchain-variant: noasserts
-          windows-minimal: true
-      - name: Check development toolchains
-        shell: pwsh
+      - name: Verify and attach packaged ARM64 build
+        shell: bash
         run: |
-          swift --version
-          dotnet --info
-      - name: Build portable app
-        shell: pwsh
-        run: ./scripts/build-windows.ps1 -Architecture '${{ matrix.arch }}' -SkipTemplates
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: reading-pen-converter-windows-${{ matrix.arch }}
-          path: dist/windows/ReadingPenConverter-windows-${{ matrix.arch }}-without-templates.zip
-          if-no-files-found: error
-          retention-days: 7
+          set -euo pipefail
+          public_source=150fd38fc19ab53ee5026b777796dd61e278f165
+          test "$(gh run view 48912227173 --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha')" = "$public_source"
+          test "$(gh release view v0.7.0 --json isDraft,targetCommitish --jq 'select(.isDraft) | .targetCommitish')" = "$public_source"
+          gh run download 48912227173 --name reading-pen-converter-windows-arm64
+          gh release download v0.6.0 --pattern ReadingPenConverter-windows-x64.zip
+          arm=ReadingPenConverter-windows-arm64-without-templates.zip
+          echo "7f30fb4738102f83a0b95ce4dfb67c0802012292343419641da4b8e9485c2fd3  $arm" | sha256sum -c
+          python3 - <<'PY'
+          from copy import copy
+          from hashlib import sha256
+          import shutil
+          from zipfile import ZipFile, ZIP_DEFLATED
+
+          prefix = 'ReadingPenConverter/'
+          with ZipFile('ReadingPenConverter-windows-x64.zip') as prior:
+              templates = {name: prior.read(prefix + 'Resources/' + name) for name in ('target.bnf', 'target.bnl')}
+          assert sha256(templates['target.bnf']).hexdigest() == '51d86a2fd106ab89ce4e787b436ec8f18224bc0cb2e34bef29881972f6fccd64'
+          assert sha256(templates['target.bnl']).hexdigest() == '1981afbe87e3bd2ca8a9c6fad923c35fc1e2313cf082bc948596be7d2d9f08b0'
+          output = 'ReadingPenConverter-windows-arm64.zip'
+          with ZipFile('ReadingPenConverter-windows-arm64-without-templates.zip') as incoming, ZipFile(output, 'x', ZIP_DEFLATED) as outgoing:
+              for info in incoming.infolist():
+                  entry = copy(info)
+                  entry.filename = info.filename.replace('\\', '/')
+                  entry.compress_type = ZIP_DEFLATED
+                  with incoming.open(info) as source, outgoing.open(entry, 'w') as destination:
+                      shutil.copyfileobj(source, destination)
+              for name, data in templates.items():
+                  outgoing.writestr(prefix + 'Resources/' + name, data)
+          with ZipFile(output) as built:
+              assert built.testzip() is None
+              assert sha256(built.read(prefix + 'ReadingPenConverter.exe')).hexdigest() == 'd93e222de2bed356671d149818cc55f018260247d8b4c2699fc31a63c1448d04'
+              assert sha256(built.read(prefix + 'penconvert.exe')).hexdigest() == 'cf36e8de0b56484ecc9c17d02835bd917de65295f02ee67ad9dd743cea2feeac'
+              for name, data in templates.items():
+                  assert built.read(prefix + 'Resources/' + name) == data
+          PY
+          sha256sum ReadingPenConverter-windows-arm64.zip
+          if ! gh release view v0.7.0 --json assets --jq '.assets[].name' | grep -Fxq ReadingPenConverter-windows-arm64.zip; then
+            gh release upload v0.7.0 ReadingPenConverter-windows-arm64.zip
+          fi
