@@ -9,6 +9,7 @@ typedef struct {
     uint32_t channels;
     size_t error_offset;
     int error_code;
+    int has_nonzero_pcm;
 } PenMP3ValidationResult;
 /* Input is only the complete MPEG frame region: no ID3 or allocation padding. */
 PenMP3ValidationResult pen_mp3_validate(const uint8_t *bytes, size_t length);

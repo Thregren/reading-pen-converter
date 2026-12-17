@@ -26,6 +26,10 @@ public struct PackageIdentification: Codable, Sendable {
         guard !data.isEmpty else { throw PenError.invalid("文件为空，无法识别点读包。") }
         let suffix = url.pathExtension.lowercased()
         let title = url.deletingPathExtension().lastPathComponent
+        if PortableCIT.hasSignature(data) {
+            let directory = try PortableCIT.directory(data)
+            return Self(.cit, "小叶子", "CIT 双槽", "\(directory.oids.count) 个点位 · 封面码 \(directory.cover)")
+        }
         if PIYOContainer.recognizes(data) {
             let header = try PIYOContainer.inspect(data)
             let counts = try? PIYOBook.directoryCounts(data)

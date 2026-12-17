@@ -156,7 +156,9 @@ struct ContentView: View {
         } else if model.format == .nob && model.inputs.contains(where: { $0.identification?.requiresGameExport == true }) {
             Text("如需保留游戏，请选择 A8S 保留游戏与听写。").foregroundStyle(.secondary)
         } else if model.format == .babyBusG3 {
-            Text("G3 使用 .bnf，无需模板。书号留空可逐本自动分配。").foregroundStyle(.secondary)
+            Text(model.hasCIT
+                 ? "G3 使用 .bnf，无需模板。CIT 静音占位或封面转普通点需勾选「允许降级」。"
+                 : "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。").foregroundStyle(.secondary)
         } else if model.format == .gmv {
             Text("GMV 需要 .gmv 模板和书号。G3 请选「宝宝巴士 G3（BNF v11）」。").foregroundStyle(.secondary)
         } else if model.needsTemplate && model.settings.template == nil {

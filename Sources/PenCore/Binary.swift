@@ -72,7 +72,16 @@ public enum Inspector {
         var format = "未知格式", status = "尚无可用解析器"
         var limitations = ["文件后缀不能证明设备兼容；尚未进行实机点读验证。"]
         let suffix = url.pathExtension.lowercased()
-        if ["dab", "das", "dar", "unb"].contains(suffix) {
+        if PortableCIT.hasSignature(data) {
+            let package = try ReadingPackageConversion.read(data, suffix: "cit", title: url.lastPathComponent,
+                                                            sourceTemplate: nil)
+            format = "小叶子 CIT"
+            status = "正文点读码及音频已校验"
+            details["封面点读码"] = package.coverOIDs.map(String.init).joined(separator: "、")
+            details["音频点"] = String(package.points.count)
+            details["音频数量"] = String(package.audio.count)
+            limitations += package.importNotes ?? []
+        } else if ["dab", "das", "dar", "unb"].contains(suffix) {
             let info = try XDRPackageInfo.read(data)
             format = "小达人 \(info.container)"; status = "安装路由头部已识别"
             if let oid = info.coverOID { details["封面点读码"] = String(oid) }

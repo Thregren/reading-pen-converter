@@ -45,7 +45,7 @@ private func portableOptions(_ arguments: ArraySlice<String>, forConversion: Boo
         case "--source-template": options.sourceTemplate = URL(fileURLWithPath: value)
         case "--source-format":
             guard let format = ReadingPackage.Format(rawValue: value) else {
-                throw PenError.invalid("未知源格式。请运行 penconvert formats。")
+                throw PenError.invalid("未知源格式。请用 penconvert identify 查看源包格式。")
             }
             options.sourceFormat = format
         case "--oid-map":
@@ -162,6 +162,7 @@ func run() throws {
               penconvert identify <源包或文件夹… | --paths-stdin>
               penconvert convert-selected <目标格式或a8s-game> <存放目录> [转换选项] -- <源包或文件夹…>
               penconvert convert-selected babybus-g3 <存放目录> -- <源包或文件夹…>  （宝宝巴士 G3，BNF v11，免模板）
+              penconvert convert-selected babybus-g3 <存放目录> --allow-lossy -- <小叶子.CIT>  （CIT 仅支持导入）
               penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy] [--normalize-channels]
               penconvert make-package <自制书清单.json> <输出.penpkg>
               penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV] [--oid-map JSON]
@@ -188,7 +189,7 @@ func run() throws {
     }
     let url = URL(fileURLWithPath: args[1])
     if args[0] == "convert-as", args.count >= 4 {
-        guard let target = ReadingPackage.Format(rawValue: args[2]) else {
+        guard let target = ReadingPackage.Format.outputFormats.first(where: { $0.rawValue == args[2] }) else {
             throw PenError.invalid("未知目标格式。请运行 penconvert formats。")
         }
         let options = try portableOptions(args.dropFirst(4), forConversion: true)

@@ -8,6 +8,7 @@ public enum MP3Decoder {
         public let sampleFrames: UInt64
         public let sampleRate: Double
         public let channels: UInt32
+        let isSilent: Bool
     }
 
     public static func validate(_ data: Data) throws -> Validation {
@@ -18,6 +19,7 @@ public enum MP3Decoder {
         guard result.error_code == 0, result.sample_frames > 0, result.frame_count == UInt64(bounds.frames) else {
             throw PenError.invalid("替换 MP3 在字节 \(bounds.audioStart + result.error_offset) 处无法完整解码（错误 \(result.error_code)）。")
         }
-        return Validation(sampleFrames: result.sample_frames, sampleRate: Double(result.sample_rate), channels: result.channels)
+        return Validation(sampleFrames: result.sample_frames, sampleRate: Double(result.sample_rate),
+                          channels: result.channels, isSilent: result.has_nonzero_pcm == 0)
     }
 }

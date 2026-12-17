@@ -88,7 +88,7 @@ public enum ConversionSession {
                            options: ReadingPackageConversion.Options,
                            onEvent: @escaping @Sendable (Event) -> Void) throws -> Event {
         guard !inputs.isEmpty else { throw PenError.invalid("请先添加要转换的点读包。") }
-        let format = ReadingPackage.Format(rawValue: target)
+        let format = ReadingPackage.Format.outputFormats.first { $0.rawValue == target }
         guard format != nil || target == "a8s-game" else { throw PenError.invalid("请选择有效的目标格式。") }
         var isFolder: ObjCBool = false
         guard directory.isFileURL, FileManager.default.fileExists(atPath: directory.path, isDirectory: &isFolder),

@@ -97,6 +97,8 @@ public enum ReadingPackageConversion {
             result = try PortableNOB.read(data, title: title)
         case ("nod", _):
             result = try PortableNOD.read(data, title: title)
+        case ("cit", _):
+            result = try PortableCIT.read(data, title: title)
         case ("gmv", _):
             let gmv = try PortableGMV(data)
             let reference = try sourceTemplate.map { try PortableGMV(Data(contentsOf: $0, options: .mappedIfSafe)) }
@@ -135,6 +137,7 @@ public enum ReadingPackageConversion {
     static func convert(_ source: URL, as requested: Format, options: Options, directory: URL,
                         onConflict: ((URL) throws -> URL)? = nil,
                         destinationForBook: (Format, UInt32?, UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
+        guard Format.outputFormats.contains(requested) else { throw PenError.invalid("小叶子 CIT 仅支持导入。") }
         let nativeTemplate: Data?
         if [.bnf, .bnf10, .babyBusG3, .gmv].contains(requested), let url = options.template {
             nativeTemplate = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -185,6 +188,20 @@ public enum ReadingPackageConversion {
            let code = book.points.lazy.filter({ $0.playback == .ordered }).map(\.oid).min() {
             book.coverOIDs = [code]
             changes.append("毛毛虫原书未标明封面，已自动选择最小的顺序播放点 \(code) 作为开书码，需在 A8S 上实测。")
+        }
+        if target == .babyBusG3, book.sourceFormat == .cit {
+            let reserved = book.points.filter { $0.oid <= 2 }
+            for point in reserved {
+                guard !book.coverOIDs.contains(point.oid), !options.oidMap.values.contains(point.oid),
+                      try point.tracks.allSatisfy({ try MP3Decoder.validate(book.audio[$0]).isSilent }) else {
+                    throw PenError.invalid("点读码 \(point.oid) 与宝宝巴士 G3 系统码冲突，请提供实测码表。")
+                }
+                guard options.allowLossy else {
+                    throw PenError.invalid("点读码 \(point.oid) 是静音占位，与宝宝巴士 G3 系统码冲突。请允许降级以跳过该点，或提供实测码表。")
+                }
+                changes.append("已跳过与宝宝巴士 G3 系统码冲突的静音点 \(point.oid)，其全部解码采样均为零。")
+            }
+            book.points.removeAll { $0.oid <= 2 }
         }
         if target == .babyBusG3, let code = book.points.map(\.oid).min() {
             let originalID = book.sourceFormat == .babyBusG3 ? book.bookID : nil
@@ -431,7 +448,7 @@ public enum ReadingPackageConversion {
             output = try PortableUNBTemplateWriter.write(book, template: template())
             notes.append("已按普通 UNB v2 模板重建正文码表和音频并回读核对。无独立点读码的封面音频沿用模板，请使用麦芽客户端安装。")
             return output
-        case .penpkg:
+        case .penpkg, .cit:
             throw PenError.invalid("目标格式不支持上述音频转换。")
         }
         try book.verifyAudio(in: readback)

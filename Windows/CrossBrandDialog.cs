@@ -32,7 +32,7 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
     ];
 
     public static string InputFilter => "点读包|" + string.Join(";", Choices
-        .Where(f => f.Extension.Length > 0).Select(f => "*." + f.Extension).Distinct()) + "|所有文件|*.*";
+        .Where(f => f.Extension.Length > 0).Select(f => "*." + f.Extension).Append("*.cit").Distinct()) + "|所有文件|*.*";
     public bool HasBookID => ID is "penpkg" or "nod" or "t6nod" or "gmv" or "babybus-g3";
     public bool HasCover => ID is "penpkg" or "nob" or "nod" or "dab" or "dab-v3" or "das";
     public bool IsGame => ID == "a8s-game";

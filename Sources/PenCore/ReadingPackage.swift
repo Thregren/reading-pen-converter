@@ -35,8 +35,9 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
         case nob, nod, t6nod, bxl, dab, dar, das, unb
         case dab3 = "dab-v3"
         case piyoBNL = "piyo-bnl"
+        case cit
 
-        public static let outputFormats = allCases
+        public static let outputFormats = allCases.filter { $0 != .cit }
 
         public enum TemplatePolicy: Equatable, Sendable {
             case none, required, sourceOrTemplate
@@ -47,7 +48,7 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
             switch self {
             case .bnl, .bnf, .bnf10, .t6nod, .gmv: return .required
             case .bxl, .piyoBNL, .dar, .das, .unb: return .sourceOrTemplate
-            case .penpkg, .babyBusG3, .nob, .nod, .dab, .dab3: return .none
+            case .penpkg, .babyBusG3, .nob, .nod, .dab, .dab3, .cit: return .none
             }
         }
 

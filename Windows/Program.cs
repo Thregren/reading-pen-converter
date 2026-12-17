@@ -32,8 +32,13 @@ internal sealed class MainWindow : Form
     private readonly Button openOutput = ButtonFor("打开输出目录");
     private readonly Button start = ButtonFor("开始转换");
     private readonly Label templateTitle = Caption("目标模板");
+    private readonly Label allowLossyTitle = Caption("允许降级");
     private readonly TextBox template = PathField("请选择模板");
     private readonly TextBox destination = PathField("请选择转换结果和日志的存放目录");
+    private readonly CheckBox allowLossy = new()
+    {
+        Text = "简化或跳过不支持的项，并在报告中列出", AutoSize = true, Anchor = AnchorStyles.Left,
+    };
     private readonly ComboBox target = new()
     {
         Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "目标格式",
@@ -66,10 +71,11 @@ internal sealed class MainWindow : Form
     private readonly TableLayoutPanel settings = new()
     {
         AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
-        ColumnCount = 3, RowCount = 3, Margin = new Padding(0, 8, 0, 6),
+        ColumnCount = 3, RowCount = 4, Margin = new Padding(0, 8, 0, 6),
     };
     private readonly Dictionary<string, ListViewItem> rows = new(StringComparer.OrdinalIgnoreCase);
     private ConversionOptions options = new();
+    private bool syncingOptions;
     private bool busy;
     private bool finished;
     private TargetFormat Target => (TargetFormat)target.SelectedItem!;
@@ -108,17 +114,19 @@ internal sealed class MainWindow : Form
         settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        void Setting(int index, Label label, Control field, Button action)
+        void Setting(int index, Label label, Control field, Button? action = null)
         {
             settings.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             field.AccessibleName = label.Text;
             settings.Controls.Add(label, 0, index);
             settings.Controls.Add(field, 1, index);
-            settings.Controls.Add(action, 2, index);
+            if (action != null) settings.Controls.Add(action, 2, index);
+            else settings.SetColumnSpan(field, 2);
         }
         Setting(0, Caption("目标格式"), target, advanced);
         Setting(1, templateTitle, template, pickTemplate);
         Setting(2, Caption("存放目录"), destination, browse);
+        Setting(3, allowLossyTitle, allowLossy);
 
         var footer = new TableLayoutPanel
         {
@@ -172,6 +180,12 @@ internal sealed class MainWindow : Form
         target.SelectedIndexChanged += (_, _) =>
         {
             options = new();
+            ResetResult();
+        };
+        allowLossy.CheckedChanged += (_, _) =>
+        {
+            if (syncingOptions || options.AllowLossy == allowLossy.Checked) return;
+            options = options with { AllowLossy = allowLossy.Checked };
             ResetResult();
         };
         browse.Click += (_, _) =>
@@ -294,6 +308,8 @@ internal sealed class MainWindow : Form
         {
             if (!Sources.Any(s => s.Identification?.Format == "gmv"))
                 options = options with { SourceTemplate = "" };
+            if (!Sources.Any(s => s.Identification?.Format == "cit"))
+                options = options with { AllowLossy = false };
             ResetResult();
             ShowIdentificationNotes();
         }
@@ -338,6 +354,8 @@ internal sealed class MainWindow : Form
         bool hasSource = Sources.Any(s => s.Identification != null);
         bool selected = Target.ID.Length > 0;
         bool required = selected && Target.NeedsTemplate(Sources);
+        bool hasCIT = Sources.Any(s => s.Identification?.Format == "cit");
+        bool showAllowLossy = hasCIT && selected && !Target.IsGame && Target.ID != "penpkg";
         books.Visible = rows.Count > 0;
         empty.Visible = rows.Count == 0;
         pickFiles.Enabled = pickFolder.Enabled = !busy;
@@ -347,6 +365,16 @@ internal sealed class MainWindow : Form
         templateTitle.Text = template.AccessibleName = Target.TemplateTitle;
         templateTitle.Visible = template.Visible = pickTemplate.Visible = required;
         template.Text = options.Template;
+        settings.RowStyles[3] = showAllowLossy
+            ? new RowStyle(SizeType.AutoSize)
+            : new RowStyle(SizeType.Absolute, 0);
+        allowLossyTitle.Visible = allowLossy.Visible = showAllowLossy;
+        if (allowLossy.Checked != options.AllowLossy)
+        {
+            syncingOptions = true;
+            allowLossy.Checked = options.AllowLossy;
+            syncingOptions = false;
+        }
         advanced.Enabled = selected && !Target.IsGame;
         advanced.Text = options == new ConversionOptions() ? "转换选项…" : "选项已设置…";
         openOutput.Visible = !busy && finished && Directory.Exists(destination.Text);
@@ -360,7 +388,9 @@ internal sealed class MainWindow : Form
             : Target.ID == "gmv" && options.Template.Length == 0 ? "GMV 需要 .gmv 模板和书号。G3 请选「宝宝巴士 G3（BNF v11）」。"
             : required && options.Template.Length == 0 ? "请选择" + Target.TemplateTitle
             : destination.TextLength == 0 ? "请选择存放目录"
-            : Target.ID == "babybus-g3" ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。"
+            : Target.ID == "babybus-g3" ? hasCIT
+                ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配；CIT 静音占位或封面转普通点需勾选「允许降级」。"
+                : "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。"
             : $"准备转换 {rows.Count} 个文件";
     }
 

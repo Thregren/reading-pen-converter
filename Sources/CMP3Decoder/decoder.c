@@ -43,6 +43,11 @@ PenMP3ValidationResult pen_mp3_validate(const uint8_t *bytes, size_t length) {
         }
         out.sample_rate = (uint32_t)info.hz;
         out.channels = (uint32_t)info.channels;
+        if (!out.has_nonzero_pcm) {
+            for (int i = 0; i < samples * info.channels; ++i) {
+                if (pcm[i] != 0) { out.has_nonzero_pcm = 1; break; }
+            }
+        }
         out.sample_frames += (uint64_t)samples;
         out.frame_count++;
         cursor += expected;
