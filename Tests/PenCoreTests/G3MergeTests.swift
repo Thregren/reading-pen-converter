@@ -38,6 +38,32 @@ final class G3MergeTests: XCTestCase {
         XCTAssertEqual(book.audio, [MP3TestFixture.tone])
     }
 
+    func testWideMergeKeepsOneRegistrationAndTwoBodyRanges() throws {
+        let dir = try folder()
+        let codes = [Array(UInt32(260920)...261000), Array(UInt32(306990)...307019),
+                     Array(UInt32(80972979)...80973264)]
+        let files = try codes.enumerated().map { try source(dir, "Book\($0.offset)", $0.element) }
+        var options = ReadingPackageConversion.Options()
+        options.mergeTitle = "Wide"
+        options.bookID = 748
+        let result = try ConversionSession.run(ConversionSession.identify(files), target: "babybus-g3",
+                                               directory: dir, options: options) { _ in }
+        let url = URL(fileURLWithPath: try XCTUnwrap(result.outputs.first))
+        let data = try Data(contentsOf: url)
+        let book = try BNFBook(data: data)
+        XCTAssertEqual(try BabyBusG3.validate(data, book: book), 748)
+        XCTAssertEqual(try data.u16(0xd4), 1)
+        XCTAssertEqual(book.ranges.map { [$0.start, $0.end] }, [[260920, 307019], [80972979, 80973264]])
+        XCTAssertEqual(book.layout.commandCount, 46386)
+        let routes = try book.audioRoutes().filter { !$0.mediaIndices.isEmpty }
+        XCTAssertEqual(routes.map(\.oid), codes.flatMap { $0 })
+        let package = try PackageConflicts.Package(name: "Wide", data: data)
+        XCTAssertEqual(PackageConflicts.firstMatch(code: 78000000, packages: [package]), 0)
+        let report = try JSONDecoder().decode(ReadingPackageConversion.Report.self,
+                                               from: Data(contentsOf: url.appendingPathExtension("conversion.json")))
+        XCTAssertTrue(report.notes.contains { $0.contains("260920–80973264") })
+    }
+
     func testMergeUsesEachPreviewedFormatAndHonorsExplicitOverride() throws {
         let dir = try folder()
         let renamed = dir.appendingPathComponent("A.bnl")

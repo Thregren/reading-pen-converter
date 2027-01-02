@@ -394,6 +394,12 @@ public enum ReadingPackageConversion {
                                          legacyV10: target == .bnf10, babyBusBookID: target == .babyBusG3 ? book.bookID : nil)
             if target == .babyBusG3 {
                 notes += BabyBusG3.notes
+                let start = try output.u32(0xd6), end = try output.u32(0xda)
+                if end - start >= 1_000_000 {
+                    let warning = "G3 注册范围 \(start)–\(end) 包含正文码段之间的空隙。请核对笔内其他书的码段，避免重叠安装。"
+                    notes.append(warning)
+                    options.progress?(warning)
+                }
                 if book.points.contains(where: { $0.tracks.count > 1 || $0.playback != .ordered }) {
                     notes.append("多段或非顺序播放沿用 BNF v11 播放表，现有 G3 样包只覆盖单段顺序播放。")
                 }

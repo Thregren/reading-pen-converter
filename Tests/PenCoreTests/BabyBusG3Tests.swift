@@ -68,6 +68,13 @@ final class BabyBusG3Tests: XCTestCase {
         XCTAssertTrue(decoded.limitations.isEmpty)
     }
 
+    func testSplitStillCountsEmptyRowsAgainstLimit() {
+        // The largest gap is omitted, leaving 1,000,000 rows plus one.
+        XCTAssertThrowsError(try make([100, 1_000_099, 3_000_100])) {
+            XCTAssertTrue($0.localizedDescription.contains("100 万行"))
+        }
+    }
+
     func testG3RegistrationCoversHolesAndDetectsBookNumberReuse() throws {
         let a = try PackageConflicts.Package(name: "A", data: make([71211, 71213]))
         let b = try PackageConflicts.Package(name: "B", data: make([71212], id: 9602))

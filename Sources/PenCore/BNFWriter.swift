@@ -22,7 +22,6 @@ public enum BNFWriter {
         let ordered = points.sorted { $0.code < $1.code }
         guard let first = ordered.first, let last = ordered.last,
               Set(ordered.map(\.code)).count == ordered.count,
-              UInt64(last.code) - UInt64(first.code) < 1_000_000,
               !sourceAudio.isEmpty, sourceAudio.count <= 65535,
               ordered.allSatisfy({ $0.mediaIDs.count <= 30 && $0.mediaIDs.allSatisfy { sourceAudio.indices.contains($0) } })
         else { throw PenError.invalid("BNF 输入码段或播放表不受支持。") }
@@ -63,6 +62,12 @@ public enum BNFWriter {
                 writeRanges = [first.code...last.code]
             }
         }
+        // G3 can omit the largest gap. Bound the rows we actually emit,
+        // including empty slots inside each range, before allocating the table.
+        let count = writeRanges.reduce(0) { $0 + $1.count }
+        guard count <= 1_000_000 else {
+            throw PenError.invalid("BNF 正文目录超过 100 万行（含码段内的空位），请将相距较远的书分开转换。")
+        }
         let audio = try sourceAudio.map { bytes in
             guard let bounds = MP3Structure.bounds(bytes), bounds.contentEnd <= Int(UInt32.max) else {
                 throw PenError.invalid("BNF 音频必须为完整 MP3。")
@@ -86,7 +91,6 @@ public enum BNFWriter {
             data[at] = UInt8(truncatingIfNeeded: value); data[at+1] = UInt8(truncatingIfNeeded: value >> 8)
         }
         guard let start = codec.bodyStart else { throw PenError.invalid("BNF 缺少正文位置。") }
-        let count = writeRanges.reduce(0) { $0 + $1.count }
         let byCode = Dictionary(uniqueKeysWithValues: ordered.map { ($0.code, $0.mediaIDs) })
         var bodyHeader = try read(start, 512)
         let prototypeData: Data, tail: Data
